@@ -1,6 +1,6 @@
 # GitaRus
 
-GitaRus is an arrow-key driven Git terminal client written in Rust. This first release lets you inspect your working tree, browse the commit graph, and find the change that introduced or removed a line of code.
+GitaRus is a lightweight Git client for the terminal, written in Rust. Open it in a repository to see what you’re about to commit, browse the history, or find out who changed a line and when.
 
 ## Run
 

@@ -2,7 +2,7 @@
 name = "gitarus"
 version = "0.1.0"
 edition = "2024"
-description = "An arrow-key driven Git terminal client"
+description = "A lightweight Git client for reviewing changes and browsing history in the terminal"
 
 [dependencies]
 anyhow = "1"

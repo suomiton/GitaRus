@@ -1,5 +1,6 @@
 use crate::app::{App, Focus, Form, Popup, View};
 use crate::branch_list::{BranchDialog, BranchRow};
+use crate::branches::BranchOp;
 use crate::changes::Draft;
 use crate::console::Console;
 use crate::git::{File, Side, label};
@@ -156,7 +157,15 @@ pub fn draw(f: &mut Frame, app: &App) {
         }
         (Focus::List, View::History) => "Enter files   ↑↓ commits",
         (Focus::List, View::Files) => "Enter patch   ↑↓ files   Esc history",
-        (Focus::List, View::Branches) => "n create   Enter actions",
+        (Focus::List, View::Branches)
+            if matches!(
+                app.branches.rows.get(app.branches.selected),
+                Some(BranchRow::Folder { .. })
+            ) =>
+        {
+            "Enter toggle folder   Esc parent"
+        }
+        (Focus::List, View::Branches) => "Enter actions   Esc parent   n create",
         (Focus::List, View::Changes) => "Enter patch   Shift/F4 section",
     };
     let search_hint = if app.view == View::Changes {
@@ -171,7 +180,20 @@ pub fn draw(f: &mut Frame, app: &App) {
         Some(Popup::Actions(..)) => " ↑↓ select   Enter apply   F1 / Esc close".to_owned(),
         Some(Popup::Search(_)) => " Tab next field   Enter search   Esc close".to_owned(),
         Some(Popup::BranchFilter { .. }) => " Type to filter   Enter apply   Esc cancel".to_owned(),
+        Some(Popup::BranchAction(dialog))
+            if matches!(dialog.operation, BranchOp::Merge(_)) && dialog.merge_preview.is_none() =>
+        {
+            " Esc cancel".into()
+        }
         Some(Popup::BranchAction(_)) => " Enter confirm   Esc cancel".to_owned(),
+        None if matches!(app.view, View::Branches | View::Changes)
+            && app
+                .status
+                .as_ref()
+                .is_some_and(|s| s.pending_merge.is_some()) =>
+        {
+            " Merge in progress   F1 merge actions   Tab views".into()
+        }
         None if app.view == View::Changes => {
             let navigation = app.notice.as_deref().unwrap_or(hints);
             format!(
@@ -354,21 +376,41 @@ fn branch_list(f: &mut Frame, area: Rect, app: &App) {
         f,
         rows,
         list.rows.len(),
-        if list.branch().is_some() {
-            list.selected
-        } else {
-            list.rows.len()
-        },
+        list.selected,
         true,
         |i| match &list.rows[i] {
-            BranchRow::Heading(title, count) => {
-                Line::from(text(format!("{title}  {count}"), TEAL).bold())
+            BranchRow::Folder {
+                key: (remote, path),
+                depth,
+                expanded,
+                count,
+            } => {
+                let name = if path.is_empty() {
+                    remote.clone().unwrap_or_else(|| "Local branches".into())
+                } else {
+                    format!(
+                        "{}/",
+                        label(path.to_string_lossy().rsplit('/').next().unwrap())
+                    )
+                };
+                let marker = if *expanded { "▾" } else { "▸" };
+                Line::from(
+                    text(
+                        format!("{}{marker} {name}  {count}", "  ".repeat(*depth)),
+                        TEAL,
+                    )
+                    .bold(),
+                )
             }
-            BranchRow::Branch(index) => {
+            BranchRow::Branch { index, depth } => {
                 let b = &data.items[*index];
                 let mut line = vec![
+                    text("  ".repeat(*depth), DIM),
                     text(if b.current { "* " } else { "  " }, GREEN),
-                    text(b.display(), if b.current { GREEN } else { FG }),
+                    text(
+                        label(b.name.to_string_lossy().rsplit('/').next().unwrap()),
+                        if b.current { GREEN } else { FG },
+                    ),
                 ];
                 if b.current
                     && let Some(s) = &app.status
@@ -396,6 +438,24 @@ fn branch_list(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
+    if let BranchOp::Merge(merge) = &dialog.operation {
+        let outer = centered(area, 82, 13);
+        f.render_widget(Clear, outer);
+        let inner = content(f, outer, dialog.operation.title(), true);
+        let mut lines = vec![
+            Line::from(text(merge.description(), BLUE).bold()),
+            Line::default(),
+        ];
+        if let Some(error) = &dialog.error {
+            lines.push(Line::from(text(error, RED)));
+        } else if let Some(preview) = &dialog.merge_preview {
+            lines.extend(preview.iter().cloned().map(Line::from));
+        } else {
+            lines.push(Line::from(text("Reading incoming commits…", DIM)));
+        }
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        return;
+    }
     let outer = centered(area, 76, if dialog.error.is_some() { 12 } else { 7 });
     f.render_widget(Clear, outer);
     let inner = content(f, outer, dialog.operation.title(), true);

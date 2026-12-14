@@ -158,6 +158,9 @@ pub enum BranchOp {
         branch: Branch,
         local: OsString,
     },
+    Merge(Box<crate::merge::Merge>),
+    ContinueMerge(crate::git::PendingMerge),
+    AbortMerge(crate::git::PendingMerge),
     Remove(Branch),
 }
 
@@ -169,6 +172,9 @@ impl BranchOp {
             Self::Create { unborn: true, .. } => "Create and check out first branch",
             Self::Create { .. } => "Create local branch",
             Self::Checkout { .. } => "Check out branch",
+            Self::Merge(_) => "Merge branch",
+            Self::ContinueMerge(_) => "Continue merge",
+            Self::AbortMerge(_) => "Abort merge",
             Self::Remove(b) if b.remote.is_some() => "Delete branch on remote",
             Self::Remove(_) => "Delete local branch",
         }
@@ -192,6 +198,11 @@ impl BranchOp {
                 format!("Track {} in a local branch", branch.display())
             }
             Self::Checkout { branch, .. } => format!("Switch working tree to {}", branch.display()),
+            Self::Merge(merge) => merge.description(),
+            Self::ContinueMerge(_) => {
+                "Commit the staged merge result using the prepared merge message?".into()
+            }
+            Self::AbortMerge(_) => "Abort this merge and discard its conflict resolutions?".into(),
             Self::Remove(b) => match &b.remote {
                 Some(r) => format!("Delete {} from the remote {r}?", b.name.to_string_lossy()),
                 None => format!("Delete local branch {}?", b.display()),
@@ -275,6 +286,26 @@ impl BranchOp {
                 }
                 run_write(cmd)?;
                 Ok(Some((None, local.clone())))
+            }
+            Self::Merge(merge) => {
+                merge.run(repo)?;
+                Ok(None)
+            }
+            Self::ContinueMerge(expected) | Self::AbortMerge(expected) => {
+                ensure!(
+                    repo.pending_merge(&Job::default())?.as_ref() == Some(expected),
+                    "The pending merge changed. Refresh and review it again."
+                );
+                let cmd = if matches!(self, Self::AbortMerge(_)) {
+                    repo.cmd(&["merge", "--abort"])
+                } else {
+                    // The dialog confirms use of Git's prepared merge message.
+                    let mut cmd = repo.cmd(&["merge", "--continue"]);
+                    cmd.env("GIT_EDITOR", ":");
+                    cmd
+                };
+                run_write(cmd)?;
+                Ok(None)
             }
             Self::Remove(branch) => {
                 let cmd = if let Some(remote) = &branch.remote {

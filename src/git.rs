@@ -9,6 +9,7 @@ use std::process::Command;
 #[derive(Clone)]
 pub struct Repo {
     pub root: PathBuf,
+    merge_head_path: PathBuf,
     pub console: Console,
 }
 
@@ -65,6 +66,12 @@ pub enum Side {
     Conflicted,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct PendingMerge {
+    source_heads: String,
+    destination: Vec<u8>,
+}
+
 #[derive(Default)]
 pub struct Status {
     pub branch: String,
@@ -72,6 +79,7 @@ pub struct Status {
     pub tracking: Option<String>,
     pub divergence: Option<String>,
     pub unborn: bool,
+    pub pending_merge: Option<PendingMerge>,
     pub files: Vec<(Side, File)>,
 }
 
@@ -243,10 +251,34 @@ impl Repo {
             .bytes(cmd)
             .map_err(|e| anyhow::anyhow!("Open GitaRus inside a Git working tree. {e:#}"))?;
         let root = out.strip_suffix(b"\n").unwrap_or(&out);
+        let root = path(root);
+        let mut location = GitCommand::new(&console);
+        location
+            .current_dir(&root)
+            .args(["rev-parse", "--git-path", "MERGE_HEAD"]);
+        let file = Job::default().bytes(location)?;
+        let merge_head_path = root.join(path(file.strip_suffix(b"\n").unwrap_or(&file)));
         Ok(Self {
-            root: path(root),
+            root,
             console,
+            merge_head_path,
         })
+    }
+
+    pub fn pending_merge(&self, job: &Job) -> Result<Option<PendingMerge>> {
+        let source_heads = match std::fs::read_to_string(&self.merge_head_path) {
+            Ok(heads) => heads,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        // Include both the destination commit and ref in the confirmation so an
+        // abort cannot apply to a different branch merging the same source.
+        let destination =
+            job.bytes(self.cmd(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]))?;
+        Ok(Some(PendingMerge {
+            source_heads,
+            destination,
+        }))
     }
 
     pub(crate) fn cmd(&self, args: &[&str]) -> GitCommand {
@@ -286,6 +318,7 @@ impl Repo {
                 status.remote = Some(label(&string(name)));
             }
         }
+        status.pending_merge = self.pending_merge(job)?;
         Ok(status)
     }
 

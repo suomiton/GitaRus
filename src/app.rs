@@ -6,6 +6,7 @@ use crate::changes::{ChangeOp, Draft, Outgoing};
 use crate::git::{
     Commit, Comparison, Detail, File, PREVIEW_BYTES, Patch, Repo, Row, Search, Side, Source, Status,
 };
+use crate::merge::Merge;
 use crate::process::Job;
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
@@ -18,6 +19,7 @@ type Outcome<T> = Result<T, String>;
 pub enum Msg {
     Console,
     Input(std::io::Result<Event>),
+    MergePreview(u64, Outcome<Vec<String>>),
     Branches(u64, Outcome<Branches>),
     Index(Outcome<String>, Outcome<Status>),
     Outgoing(u64, Outcome<Outgoing>),
@@ -177,6 +179,9 @@ pub enum Action {
     PublishBranch(String),
     CheckoutBranch,
     DeleteBranch,
+    MergeBranch(Box<Merge>),
+    ContinueMerge(crate::git::PendingMerge),
+    AbortMerge(crate::git::PendingMerge),
     FindBranch,
     FetchBranches(Option<String>),
     Scope,
@@ -206,6 +211,9 @@ impl Action {
             Self::PublishBranch(r) => format!("Create branch on {r}…"),
             Self::CreateBranch => "Create local branch…".into(),
             Self::CheckoutBranch => "Check out branch…".into(),
+            Self::MergeBranch(merge) => format!("{}…", merge.description()),
+            Self::ContinueMerge(_) => "Continue merge…".into(),
+            Self::AbortMerge(_) => "Abort merge…".into(),
             Self::DeleteBranch => "Delete branch…".into(),
             Self::FindBranch => "Search branches…".into(),
             Self::FetchBranches(_) if app.view.is_history() => "Fetch all remotes…".into(),
@@ -331,6 +339,7 @@ pub struct App {
     solo_shift: Option<ModifierKeyCode>,
     pub branches: BranchList,
     pub pending_branch: Option<BranchDialog>,
+    merge_task: Task,
     branches_task: Task,
     pub index: usize,
     pub graph: History,
@@ -378,6 +387,7 @@ impl App {
             pending_change: None,
             solo_shift: None,
             branches: BranchList::default(),
+            merge_task: Task::default(),
             branches_task: Task::default(),
             pending_branch: None,
             index: 0,
@@ -532,6 +542,16 @@ impl App {
                     self.outgoing_error = Some(e);
                 }
             },
+            Msg::MergePreview(id, result) if id == self.merge_task.id => {
+                if let Some(Popup::BranchAction(dialog)) = &mut self.popup
+                    && matches!(dialog.operation, BranchOp::Merge(_))
+                {
+                    match result {
+                        Ok(lines) => dialog.merge_preview = Some(lines),
+                        Err(error) => dialog.error = Some(error),
+                    }
+                }
+            }
             Msg::Branches(id, result) if id == self.branches_task.id => match result {
                 Ok(data) => self.branches.replace(data),
                 Err(e) => self.branches.error = Some(e),
@@ -660,9 +680,16 @@ impl App {
                     BranchOp::Checkout { local, .. } => {
                         format!("Checked out {}", local.to_string_lossy())
                     }
+                    BranchOp::Merge(merge) => format!(
+                        "Merged {} into {}",
+                        merge.source.display(),
+                        merge.destination.display()
+                    ),
+                    BranchOp::ContinueMerge(_) => "Merge completed".into(),
+                    BranchOp::AbortMerge(_) => "Merge aborted".into(),
                     BranchOp::Remove(b) => format!("Deleted {}", b.display()),
                 };
-                if self.view.is_history() {
+                if self.view != View::Branches {
                     self.notice = Some(message);
                 } else {
                     self.branches.notice = Some(message);
@@ -671,6 +698,14 @@ impl App {
                     self.branches.filter.clear();
                 }
                 self.branches.select_after = target;
+            }
+            Err(e)
+                if matches!(
+                    dialog.operation,
+                    BranchOp::Merge(_) | BranchOp::ContinueMerge(_) | BranchOp::AbortMerge(_)
+                ) =>
+            {
+                self.popup = Some(Popup::ChangeError(format!("{e:#}")));
             }
             Err(e) => {
                 dialog.error = Some(format!("{e:#}"));
@@ -681,6 +716,18 @@ impl App {
     }
     pub fn actions(&self) -> Vec<Action> {
         let mut actions = Vec::new();
+        let pending_merge = self
+            .status
+            .as_ref()
+            .and_then(|s| s.pending_merge.as_ref().map(|merge| (s, merge)));
+        if matches!(self.view, View::Branches | View::Changes)
+            && let Some((status, merge)) = pending_merge
+        {
+            if !status.files.iter().any(|(s, _)| *s == Side::Conflicted) {
+                actions.push(Action::ContinueMerge(merge.clone()));
+            }
+            actions.push(Action::AbortMerge(merge.clone()));
+        }
         if self.view == View::Changes {
             if self.working().is_some() {
                 actions.extend([Action::Index, Action::Mark, Action::Section]);
@@ -695,6 +742,14 @@ impl App {
             let can_switch = selected.is_some_and(|b| !b.current);
             if can_switch {
                 actions.push(Action::CheckoutBranch);
+                if pending_merge.is_none()
+                    && let (Some(source), Some(destination)) = (selected, self.branches.current())
+                {
+                    actions.push(Action::MergeBranch(Box::new(Merge {
+                        source: source.clone(),
+                        destination: destination.clone(),
+                    })));
+                }
             }
             actions.push(Action::CreateBranch);
             if can_switch {
@@ -704,7 +759,7 @@ impl App {
             if let Some(data) = &self.branches.data
                 && !data.remotes.is_empty()
             {
-                let selected_remote = selected.and_then(|b| b.remote.as_ref());
+                let selected_remote = self.branches.selected_remote();
                 actions.push(Action::FetchBranches(selected_remote.cloned()));
                 actions.extend(
                     data.remotes
@@ -788,6 +843,18 @@ impl App {
                     self.branch_dialog(self.branches.checkout(b.clone()));
                 }
             }
+            Action::MergeBranch(merge) => {
+                let preview = merge.clone();
+                self.merge_task.start(
+                    &self.repo,
+                    &self.tx,
+                    move |r, j| preview.preview(&r, j),
+                    Msg::MergePreview,
+                );
+                self.branch_dialog(BranchOp::Merge(merge));
+            }
+            Action::ContinueMerge(head) => self.branch_dialog(BranchOp::ContinueMerge(head)),
+            Action::AbortMerge(head) => self.branch_dialog(BranchOp::AbortMerge(head)),
             Action::DeleteBranch => {
                 if let Some(b) = self.branches.branch() {
                     self.branch_dialog(BranchOp::Remove(b.clone()));
@@ -834,8 +901,9 @@ impl App {
             (Focus::List, View::History) if self.results.is_some() => self.act(Action::ClearSearch),
             (Focus::List, View::Branches) if !self.branches.filter.is_empty() => {
                 self.branches.filter.clear();
-                self.branches.rebuild();
+                self.branches.filter_changed();
             }
+            (Focus::List, View::Branches) => self.branches.parent(),
             (Focus::List, _) => {}
         }
     }
@@ -848,6 +916,12 @@ impl App {
         }
     }
     fn open(&mut self) {
+        if self.view == View::Branches
+            && self.branches.error.is_none()
+            && self.branches.toggle_folder()
+        {
+            return;
+        }
         if !self.has_selection() {
             return;
         }
@@ -1014,17 +1088,23 @@ impl App {
                 } => match key.code {
                     Esc => {
                         self.branches.filter = previous;
-                        self.branches.rebuild();
+                        self.branches.filter_changed();
                     }
                     Enter => {}
                     code => {
                         edit_text(&mut self.branches.filter, &mut cursor, code);
-                        self.branches.rebuild();
+                        self.branches.filter_changed();
                         self.popup = Some(Popup::BranchFilter { previous, cursor });
                     }
                 },
                 Popup::BranchAction(mut dialog) => match key.code {
-                    Esc => {}
+                    Esc => self.merge_task.invalidate(),
+                    Enter
+                        if matches!(dialog.operation, BranchOp::Merge(_))
+                            && dialog.merge_preview.is_none() =>
+                    {
+                        self.popup = Some(Popup::BranchAction(dialog));
+                    }
                     Enter => {
                         dialog.apply_input();
                         self.pending_branch = Some(dialog);

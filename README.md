@@ -42,11 +42,15 @@ Use `Shift + Page Up` or `Shift + Page Down` to scroll through recent output and
 
 ## Work with branches
 
-The **Branches** tab lists local branches first, then fetched branches grouped by remote. The asterisk marks your checked-out branch. Press `s` to filter by branch name or by a name such as `upstream/feature`. Press `Enter` to keep the filter and navigate the results. `Esc` clears an applied filter.
+The **Branches** tab shows local branches and each remote in separate trees. It splits branch names at each slash. For example, `feature/ui/buttons` appears as the branch `buttons` inside the folders `feature` and `ui`. The current branch is marked with an asterisk and its folders open on entry.
+
+Use ↑ and ↓ to select a folder, then press `Enter` to expand or collapse it. `Esc` selects its parent. Press `s` to search full branch names, including names such as `upstream/feature/ui/buttons`. Search opens matching paths. Press `Enter` to keep the results and `Esc` to clear the filter and restore your folder layout.
 
 - Press `n` to create a local branch from the selected branch. Before the first commit, the dialog lets you name and check out the initial branch.
 - To create a branch on a server, choose **Create branch on** with the destination remote in its name. The new remote branch starts at the selected commit. Your working tree stays on its current branch.
 - Select a branch and press `Enter` for its actions. **Check out branch** switches the working tree. For a remote branch, you can choose the local tracking branch name.
+- To merge, check out the destination branch, highlight a local or fetched source branch, then press `Enter` and choose **Merge … into …**. Review the incoming commits and fast-forward status, then press `Enter` to merge or `Esc` to cancel. A remote-tracking source uses its last fetched commit.
+- If a merge pauses on conflicts, resolve the files in your editor and stage them with `Space` in **Changes**. Open `F1` in Changes or Branches and choose **Continue merge** to use the prepared merge message, or **Abort merge** to abandon the merge. These actions are also available after reopening the repository.
 - **Delete branch** names the target before you confirm. Local deletion uses Git’s merged-branch check. Remote deletion checks that the server’s branch still points to the commit you reviewed.
 - **Fetch branches** updates the selected remote. From a local branch it fetches all configured fetch targets. You can also reach these actions with `F1`.
 

@@ -505,6 +505,7 @@ fn branch_tab_create_checkout_delete_and_header() {
             .is_some_and(|b| b.display() == "main" && b.current)
     });
     key(&mut app, Down);
+    key(&mut app, Down); // Enter the expanded topic folder’s first leaf.
     choose_action(&mut app, |a| matches!(a, Action::DeleteBranch));
     key(&mut app, Esc);
     assert!(
@@ -545,6 +546,7 @@ fn fetching_from_history_updates_all_remotes_and_keeps_the_graph_scope() {
     key(&mut app, BackTab);
     until(&mut app, &rx, |a| a.branches.data.is_some());
     key(&mut app, Down);
+    key(&mut app, Down); // Move from the origin group to its main branch.
     assert!(matches!(app.branches.branch(), Some(b) if b.remote.as_deref() == Some("origin")));
     key(&mut app, BackTab);
     choose_action(&mut app, |a| matches!(a, Action::Scope));
@@ -772,3 +774,5 @@ fn create_remote_branch_from_selection_without_overwriting_an_existing_tip() {
 mod changes;
 
 mod console;
+
+mod merge;

@@ -4,6 +4,7 @@ mod branches;
 mod changes;
 mod console;
 mod git;
+mod merge;
 mod process;
 mod ui;
 

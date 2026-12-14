@@ -46,25 +46,37 @@ pub fn panes_side_by_side(width: u16) -> bool {
     width >= 78
 }
 
-pub fn draw(f: &mut Frame, app: &App) {
-    let area = f.area();
-    f.render_widget(Block::default().style(Style::default().bg(BG).fg(FG)), area);
-    let [header, bar, body, footer] = Layout::vertical([
+pub fn regions(area: Rect, app: &App) -> [Rect; 5] {
+    Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Fill(1),
+        Constraint::Length(if app.console_open {
+            (area.height / 3).max(3).min(area.height.saturating_sub(5))
+        } else {
+            0
+        }),
         Constraint::Length(if app.view == View::Changes && app.popup.is_none() {
             2
         } else {
             1
         }),
     ])
-    .areas(area);
+    .areas(area)
+}
+
+pub fn draw(f: &mut Frame, app: &App) {
+    let area = f.area();
+    f.render_widget(Block::default().style(Style::default().bg(BG).fg(FG)), area);
+    let [header, bar, body, console, footer] = regions(area, app);
+    if app.console_open {
+        draw_console(f, console, app);
+    }
     let name = app
         .repo
-        .0
+        .root
         .file_name()
-        .unwrap_or(app.repo.0.as_os_str())
+        .unwrap_or(app.repo.root.as_os_str())
         .to_string_lossy();
     let status = app.status.as_ref();
     let branch = status.map_or("…", |s| s.branch.as_str());
@@ -150,10 +162,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         None if app.view == View::Changes => {
             let navigation = app.change_notice.as_deref().unwrap_or(hints);
             format!(
-                " Space stage/unstage   x mark   c commit   p push   s pull --rebase\n Tab views   F1 actions   {navigation}"
+                " Space stage/unstage   x mark   c commit   p push   s pull --rebase\n Tab views   F1 actions   v console   {navigation}"
             )
         }
-        None => format!(" Tab views   F1 actions{search_hint}   {hints}"),
+        None => format!(" Tab views   F1 actions   v console{search_hint}   {hints}"),
     };
     f.render_widget(Paragraph::new(footer_text).fg(DIM), footer);
     match &app.popup {
@@ -189,6 +201,90 @@ pub fn draw(f: &mut Frame, app: &App) {
         Some(Popup::BranchAction(dialog)) => branch_dialog(f, body, dialog),
         Some(Popup::BranchFilter { .. }) => {}
         None => {}
+    }
+}
+
+// Keep the panel body full width so interactive Git commands can use the same
+// rows as a native terminal scroll region, including the last column.
+pub fn console_body(area: Rect) -> Rect {
+    let mut body = area;
+    let header = area.height.min(1);
+    body.y += header;
+    body.height -= header;
+    body
+}
+
+fn draw_console(f: &mut Frame, area: Rect, app: &App) {
+    use crate::console::Kind;
+    let block = panel("Console output", false).borders(Borders::TOP);
+    let block = if area.width >= 56 {
+        block.title_top(
+            Line::from(" Shift+PgUp/PgDn scroll · End live ")
+                .right_aligned()
+                .fg(DIM),
+        )
+    } else {
+        block
+    };
+    f.render_widget(block, area);
+    let body = console_body(area);
+    let height = body.height as usize;
+    if height == 0 || body.width == 0 {
+        return;
+    }
+    let offset = app.console_offset.get();
+    let rows = app
+        .repo
+        .console
+        .tail(app.console_anchor, height.saturating_add(offset));
+    let mut lines = Vec::new();
+    let mut total = 0;
+    for row in rows.iter().rev() {
+        let color = match row.kind {
+            Kind::Command => BLUE,
+            Kind::Stdout => FG,
+            Kind::Stderr => GOLD,
+            Kind::Status => DIM,
+        };
+        let line = Line::from(vec![
+            text(format!("[{}] ", row.command), DIM),
+            text(
+                if row.kind == Kind::Stderr {
+                    "stderr  "
+                } else {
+                    ""
+                },
+                color,
+            ),
+            text(row.text(), color),
+        ]);
+        let paragraph = Paragraph::new(line).wrap(Wrap { trim: false });
+        let count = paragraph.line_count(body.width).max(1);
+        total += count;
+        lines.push((paragraph, count));
+        if total >= height.saturating_add(offset) {
+            break;
+        }
+    }
+    let mut skip = offset.min(total.saturating_sub(height));
+    app.console_offset.set(skip);
+    let mut bottom = body.bottom();
+    for (p, count) in lines {
+        if count <= skip {
+            skip -= count;
+            continue;
+        }
+        let visible = count - skip;
+        skip = 0;
+        let h = visible.min((bottom - body.y) as usize) as u16;
+        bottom -= h;
+        f.render_widget(
+            p.scroll(((visible - h as usize) as u16, 0)),
+            Rect::new(body.x, bottom, body.width, h),
+        );
+        if bottom == body.y {
+            break;
+        }
     }
 }
 

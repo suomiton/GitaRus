@@ -34,6 +34,12 @@ Press `s` in Changes to pull from the configured upstream with rebase. Commit or
 
 **Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
 
+## See what Git is doing
+
+Press `v` on any tab to open **Console output** across the bottom of the terminal. It follows commands, standard output, and errors as they arrive. The number beside each line identifies the command that produced it, including background reads such as status and history. Git hooks and credential prompts can still use the terminal.
+
+Use `Shift + Page Up` or `Shift + Page Down` to scroll through recent output and `End` to follow it live again. Press `v` to hide the panel. The most recent 1,024 transcript rows stay in memory until you quit.
+
 ## Work with branches
 
 The **Branches** tab lists local branches first, then fetched branches grouped by remote. The asterisk marks your checked-out branch. Press `s` to filter by branch name or by a name such as `upstream/feature`. Press `Enter` to keep the filter and navigate the results. `Esc` clears an applied filter.
@@ -53,6 +59,7 @@ The **Branches** tab lists local branches first, then fetched branches grouped b
 | Esc | Close a popup or go back one level |
 | Tab / Shift + Tab | Cycle through Changes, History, and Branches |
 | F1 | Open or close the Actions popup |
+| v | Show or hide Console output |
 | Space / x in Changes | Stage or unstage files / mark or unmark a file |
 | Shift / F4 in Changes | Jump to the next file section |
 | c / p in Changes | Commit staged changes / push the current branch |

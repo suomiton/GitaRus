@@ -720,3 +720,5 @@ fn create_remote_branch_from_selection_without_overwriting_an_existing_tip() {
 }
 
 mod changes;
+
+mod console;

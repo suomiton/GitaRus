@@ -2,6 +2,7 @@ mod app;
 mod branch_list;
 mod branches;
 mod changes;
+mod console;
 mod git;
 mod process;
 mod ui;
@@ -9,7 +10,7 @@ mod ui;
 use anyhow::{Result, ensure};
 use app::{App, Msg};
 use crossterm::event::{self, Event};
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::sync::mpsc;
 use std::thread;
 
@@ -46,11 +47,38 @@ fn input_mode(enabled: bool) -> io::Result<()> {
     }
 }
 
+// Keep Git's real stdin and controlling terminal available to credential helpers
+// and hooks. With the console open, ordinary terminal output scrolls only here.
+struct ConsoleRegion;
+impl ConsoleRegion {
+    fn available(body: ratatui::layout::Rect) -> bool {
+        #[cfg(windows)]
+        if !crossterm::ansi_support::supports_ansi() {
+            return false;
+        }
+        body.height >= 2
+    }
+    fn enter(body: ratatui::layout::Rect) -> io::Result<Self> {
+        let mut tty = io::stdout().lock();
+        let bottom = body.bottom();
+        write!(tty, "\x1b[{};{bottom}r\x1b[{bottom};1H\r\n", body.y + 1)?;
+        tty.flush()?;
+        Ok(Self)
+    }
+}
+impl Drop for ConsoleRegion {
+    fn drop(&mut self) {
+        let mut tty = io::stdout().lock();
+        let _ = tty.write_all(b"\x1b[r");
+        let _ = tty.flush();
+    }
+}
+
 fn run() -> Result<()> {
     if let Some(arg) = std::env::args_os().nth(1) {
         if arg == "--help" || arg == "-h" {
             println!(
-                "GitaRus · Git terminal client\n\nUsage: gitarus\n\nRun inside a Git working tree. Tab switches views, F1 opens actions. In Changes, Space stages or unstages, c commits, p pushes, and s pulls with rebase."
+                "GitaRus · Git terminal client\n\nUsage: gitarus\n\nRun inside a Git working tree. Tab switches views, F1 opens actions, and v toggles Console output. In Changes, Space stages or unstages, c commits, p pushes, and s pulls with rebase."
             );
             return Ok(());
         }
@@ -93,21 +121,38 @@ fn run() -> Result<()> {
                             _ => {}
                         }
                         if app.pending_branch.is_some() || app.pending_change.is_some() {
-                            // The input worker waits for its permit while Git owns the tty.
+                            // Redraw after dismissing the form, before lending Git the tty.
+                            let frame = terminal.draw(|f| ui::draw(f, &app))?;
+                            let body = ui::console_body(ui::regions(frame.area, &app)[3]);
+                            let mut repo = app.repo.clone();
+                            repo.console.live_terminal =
+                                app.console_open && ConsoleRegion::available(body);
                             terminal.show_cursor()?;
                             input_mode(false)?;
-                            ratatui::try_restore()?;
+                            let region = if repo.console.live_terminal {
+                                crossterm::terminal::disable_raw_mode()?;
+                                Some(ConsoleRegion::enter(body)?)
+                            } else {
+                                ratatui::try_restore()?;
+                                None
+                            };
                             if let Some(dialog) = app.pending_branch.take() {
-                                let outcome = dialog.operation.run(&app.repo);
+                                let outcome = dialog.operation.run(&repo);
                                 app.finish_branch(dialog, outcome);
                             } else if let Some(op) = app.pending_change.take() {
-                                let outcome = op.run(&app.repo);
+                                let outcome = op.run(&repo);
                                 app.finish_change(op, outcome);
                             }
+                            drop(region);
                             crossterm::terminal::enable_raw_mode()?;
+                            if !repo.console.live_terminal {
+                                crossterm::execute!(
+                                    io::stdout(),
+                                    crossterm::terminal::EnterAlternateScreen
+                                )?;
+                            }
                             crossterm::execute!(
                                 io::stdout(),
-                                crossterm::terminal::EnterAlternateScreen,
                                 crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
                             )?;
                             terminal = ratatui::Terminal::new(

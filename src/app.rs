@@ -16,6 +16,7 @@ use std::thread;
 
 type Outcome<T> = Result<T, String>;
 pub enum Msg {
+    Console,
     Input(std::io::Result<Event>),
     Branches(u64, Outcome<Branches>),
     Index(Outcome<String>, Outcome<Status>),
@@ -309,6 +310,9 @@ pub enum Popup {
 }
 
 pub struct App {
+    pub console_open: bool,
+    pub console_anchor: Option<u64>,
+    pub console_offset: std::cell::Cell<usize>,
     pub repo: Repo,
     tx: Sender<Msg>,
     pub view: View,
@@ -353,6 +357,9 @@ impl App {
     pub fn new(repo: Repo, tx: Sender<Msg>) -> Self {
         let graph = History::start(1, repo.clone(), tx.clone(), false, None);
         let mut app = Self {
+            console_open: false,
+            console_anchor: None,
+            console_offset: 0.into(),
             repo,
             tx,
             graph,
@@ -1045,6 +1052,34 @@ impl App {
         }
         self.change_notice = None;
         match key.code {
+            Char('v') if key.modifiers.is_empty() => {
+                self.console_open = !self.console_open;
+                self.console_anchor = None;
+                self.console_offset.set(0);
+                self.repo
+                    .console
+                    .listen(self.console_open.then(|| self.tx.clone()));
+            }
+            End if self.console_open => {
+                self.console_anchor = None;
+                self.console_offset.set(0);
+            }
+            PageUp | PageDown
+                if self.console_open && key.modifiers.contains(KeyModifiers::SHIFT) =>
+            {
+                if key.code == PageUp {
+                    self.console_anchor
+                        .get_or_insert_with(|| self.repo.console.end());
+                    self.console_offset
+                        .set(self.console_offset.get().saturating_add(5));
+                } else {
+                    self.console_offset
+                        .set(self.console_offset.get().saturating_sub(5));
+                    if self.console_offset.get() == 0 {
+                        self.console_anchor = None;
+                    }
+                }
+            }
             Char(' ') if self.view == View::Changes => self.act(Action::Index),
             Char('x') if self.view == View::Changes => self.act(Action::Mark),
             F(4) if self.view == View::Changes => self.act(Action::Section),

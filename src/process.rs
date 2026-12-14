@@ -1,10 +1,46 @@
 //! A read job owns at most one Git child. Replacing the job interrupts that child,
 //! including a history search which has yet to produce its first result.
+use crate::console::{Console, Kind, LoggedReader, Run};
 use anyhow::{Context, Result, bail};
 use std::io::{self, BufReader, IsTerminal, Read, Write};
+use std::ops::{Deref, DerefMut};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+
+pub struct GitCommand {
+    inner: Command,
+    console: Console,
+}
+
+impl GitCommand {
+    pub fn new(console: &Console) -> Self {
+        Self {
+            inner: Command::new("git"),
+            console: console.clone(),
+        }
+    }
+    fn start(&mut self) -> Result<(Child, Run)> {
+        let run = self.console.start(&self.inner);
+        let child = self
+            .inner
+            .spawn()
+            .inspect_err(|e| run.line(Kind::Stderr, &e.to_string()))
+            .context("Could not start Git")?;
+        Ok((child, run))
+    }
+}
+impl Deref for GitCommand {
+    type Target = Command;
+    fn deref(&self) -> &Command {
+        &self.inner
+    }
+}
+impl DerefMut for GitCommand {
+    fn deref_mut(&mut self) -> &mut Command {
+        &mut self.inner
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -31,22 +67,35 @@ impl Job {
     /// The reader returns true when its bounded preview is complete before EOF.
     pub fn read<T>(
         &self,
-        mut command: Command,
+        command: GitCommand,
         allowed_codes: &[i32],
-        read: impl FnOnce(BufReader<ChildStdout>) -> Result<(T, bool)>,
+        read: impl FnOnce(BufReader<LoggedReader<ChildStdout>>) -> Result<(T, bool)>,
     ) -> Result<T> {
-        let (stdout, stderr) = {
+        self.read_with_stdin(command, allowed_codes, Stdio::null(), read)
+    }
+
+    fn read_with_stdin<T>(
+        &self,
+        mut command: GitCommand,
+        allowed_codes: &[i32],
+        stdin: Stdio,
+        read: impl FnOnce(BufReader<LoggedReader<ChildStdout>>) -> Result<(T, bool)>,
+    ) -> Result<T> {
+        let (stdout, stderr, run) = {
             let mut state = self.0.lock().unwrap();
             if state.cancelled {
                 bail!("Cancelled");
             }
-            let mut child = command
-                .stdin(Stdio::null())
+            command
+                .stdin(stdin)
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .context("Could not start Git")?;
-            let pipes = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+                .stderr(Stdio::piped());
+            let (mut child, run) = command.start()?;
+            let pipes = (
+                run.reader(child.stdout.take().unwrap(), Kind::Stdout, true),
+                run.reader(child.stderr.take().unwrap(), Kind::Stderr, true),
+                run,
+            );
             state.child = Some(child);
             pipes
         };
@@ -66,6 +115,14 @@ impl Job {
         }
         let status = child.wait()?;
         let message = errors.join().unwrap_or_default();
+        let outcome = if self.cancelled() {
+            "Cancelled".into()
+        } else if stopped && result.is_ok() {
+            "Preview complete".into()
+        } else {
+            status.to_string()
+        };
+        run.line(Kind::Status, &outcome);
         let (value, _) = result?;
         if self.cancelled() {
             bail!("Cancelled");
@@ -79,10 +136,10 @@ impl Job {
         Ok(value)
     }
 
-    pub fn bytes(&self, command: Command) -> Result<Vec<u8>> {
+    pub fn bytes(&self, command: GitCommand) -> Result<Vec<u8>> {
         self.bytes_with_codes(command, &[0])
     }
-    pub fn bytes_with_codes(&self, command: Command, allowed_codes: &[i32]) -> Result<Vec<u8>> {
+    pub fn bytes_with_codes(&self, command: GitCommand, allowed_codes: &[i32]) -> Result<Vec<u8>> {
         self.read(command, allowed_codes, |mut reader| {
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes)?;
@@ -91,31 +148,36 @@ impl Job {
     }
 }
 
-pub(crate) fn checked(mut cmd: Command) -> Result<Vec<u8>> {
-    let output = cmd
-        .stdin(Stdio::inherit())
-        .output()
-        .context("Could not run Git")?;
-    if !output.status.success() {
-        let error = String::from_utf8_lossy(&output.stderr);
-        if error.trim().is_empty() {
-            bail!("Git exited with {}", output.status);
-        }
-        bail!("{}", error.trim());
-    }
-    Ok(output.stdout)
+pub(crate) fn checked(cmd: GitCommand) -> Result<Vec<u8>> {
+    Job::default().read_with_stdin(cmd, &[0], Stdio::inherit(), |mut r| {
+        let mut bytes = Vec::new();
+        r.read_to_end(&mut bytes)?;
+        Ok((bytes, false))
+    })
 }
 
-// The caller lends Git the terminal. Forward stderr live for hooks and credentials,
-// and retain the tail of a failure for the dialog after the TUI resumes.
-pub(crate) fn run_write(mut cmd: Command) -> Result<()> {
-    let mut child = cmd
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Could not start Git")?;
-    let mut errors = child.stderr.take().unwrap();
+// Git keeps the terminal on stdin for hooks and credentials. Drain both output
+// pipes concurrently so either stream can fill without blocking the other.
+pub(crate) fn run_write(mut cmd: GitCommand) -> Result<()> {
+    cmd.stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let in_panel = cmd.console.live_terminal;
+    let (mut child, run) = cmd.start()?;
+    let mut stdout = run.reader(child.stdout.take().unwrap(), Kind::Stdout, false);
+    let output = thread::spawn(move || -> io::Result<()> {
+        let mut buf = [0; 8192];
+        loop {
+            let n = stdout.read(&mut buf)?;
+            if n == 0 {
+                return Ok(());
+            }
+            let mut tty = io::stdout().lock();
+            tty.write_all(&buf[..n])?;
+            tty.flush()?;
+        }
+    });
+    let mut errors = run.reader(child.stderr.take().unwrap(), Kind::Stderr, false);
     let mut buffer = [0; 4096];
     let mut tail = Vec::new();
     let terminal = io::stderr().is_terminal();
@@ -124,8 +186,14 @@ pub(crate) fn run_write(mut cmd: Command) -> Result<()> {
         if n == 0 {
             break;
         }
-        if terminal {
-            let _ = io::stderr().write_all(&buffer[..n]);
+        if in_panel {
+            let mut tty = io::stdout().lock();
+            let _ = tty.write_all(&buffer[..n]);
+            let _ = tty.flush();
+        } else if terminal {
+            let mut tty = io::stderr().lock();
+            let _ = tty.write_all(&buffer[..n]);
+            let _ = tty.flush();
         }
         tail.extend_from_slice(&buffer[..n]);
         if tail.len() > 16384 {
@@ -133,6 +201,8 @@ pub(crate) fn run_write(mut cmd: Command) -> Result<()> {
         }
     }
     let status = child.wait()?;
+    output.join().expect("Git stdout reader panicked")?;
+    run.line(Kind::Status, &status.to_string());
     if !status.success() {
         let msg = String::from_utf8_lossy(&tail);
         if msg.trim().is_empty() {

@@ -1,4 +1,5 @@
-use crate::process::Job;
+use crate::console::Console;
+use crate::process::{GitCommand, Job};
 use anyhow::{Context, Result, bail, ensure};
 use std::ffi::OsString;
 use std::io::{BufRead, Read};
@@ -6,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone)]
-pub struct Repo(pub PathBuf);
+pub struct Repo {
+    pub root: PathBuf,
+    pub console: Console,
+}
 
 #[cfg(unix)]
 pub(crate) fn path(bytes: &[u8]) -> PathBuf {
@@ -232,23 +236,22 @@ const PAGE: usize = 72;
 
 impl Repo {
     pub fn discover(dir: &Path) -> Result<Self> {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .args(["rev-parse", "--show-toplevel"])
-            .output()
-            .context("Could not start Git. Install Git and put it on PATH")?;
-        ensure!(
-            out.status.success(),
-            "Open GitaRus inside a Git working tree. {}",
-            string(&out.stderr).trim()
-        );
-        let root = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
-        Ok(Self(path(root)))
+        let console = Console::default();
+        let mut cmd = GitCommand::new(&console);
+        cmd.current_dir(dir).args(["rev-parse", "--show-toplevel"]);
+        let out = Job::default()
+            .bytes(cmd)
+            .map_err(|e| anyhow::anyhow!("Open GitaRus inside a Git working tree. {e:#}"))?;
+        let root = out.strip_suffix(b"\n").unwrap_or(&out);
+        Ok(Self {
+            root: path(root),
+            console,
+        })
     }
 
-    pub(crate) fn cmd(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new("git");
-        cmd.current_dir(&self.0)
+    pub(crate) fn cmd(&self, args: &[&str]) -> GitCommand {
+        let mut cmd = GitCommand::new(&self.console);
+        cmd.current_dir(&self.root)
             .args([
                 "--no-pager",
                 "--no-optional-locks",
@@ -415,7 +418,7 @@ impl Repo {
         })
     }
 
-    fn compare(&self, range: &Comparison, output: &[&str]) -> Command {
+    fn compare(&self, range: &Comparison, output: &[&str]) -> GitCommand {
         let mut cmd = self.cmd(&[
             "diff-tree",
             "--no-commit-id",
@@ -492,7 +495,7 @@ impl Repo {
         let mut cmd = match source {
             Source::Commit(range) => self.compare(range, &options),
             Source::Work(Side::Unstaged) if file.status == '?' => {
-                let metadata = self.0.join(&file.path).symlink_metadata()?;
+                let metadata = self.root.join(&file.path).symlink_metadata()?;
                 if !(metadata.is_file() || metadata.is_symlink()) {
                     return Ok(Patch {
                         lines: vec!["Untracked directory or special file".into()],
@@ -527,7 +530,7 @@ pub enum Source {
 
 fn read_patch(
     job: &Job,
-    cmd: Command,
+    cmd: GitCommand,
     codes: &[i32],
     limit: usize,
     needle: Option<&str>,

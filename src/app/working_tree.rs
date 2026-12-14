@@ -6,6 +6,7 @@ use std::thread;
 impl App {
     pub(super) fn read_outgoing(&mut self) {
         let limit = self.outgoing_limit;
+        self.outgoing = None;
         self.outgoing_error = None;
         self.outgoing_task.start(
             &self.repo,
@@ -47,14 +48,6 @@ impl App {
             self.read_patch(false);
         }
     }
-    fn sync_status(&mut self) {
-        self.status_task.invalidate();
-        self.accept_status(
-            self.repo
-                .status(&Job::default())
-                .map_err(|e| format!("{e:#}")),
-        );
-    }
     pub(super) fn accept_status(&mut self, status: Outcome<Status>) {
         match status {
             Ok(status) => self.replace_status(status),
@@ -73,6 +66,9 @@ impl App {
             .is_some_and(|(side, _)| *side == Side::Staged)
     }
     pub(super) fn stage_selection(&mut self) {
+        if self.marked.is_empty() && self.expand_directory() {
+            return;
+        }
         let Some((side, file)) = self.working() else {
             return;
         };
@@ -101,6 +97,7 @@ impl App {
         self.index_busy = true;
         self.notice = Some("Updating the index…".into());
         let (repo, tx) = (self.repo.clone(), self.tx.clone());
+        let dirs = self.expanded_dirs.clone();
         thread::spawn(move || {
             let checked = if side == Side::Conflicted && !confirmed {
                 repo.conflict_warning(&files)
@@ -126,7 +123,9 @@ impl App {
                     )
                 })
                 .map_err(|e| format!("{e:#}"));
-            let status = repo.status(&Job::default()).map_err(|e| format!("{e:#}"));
+            let status = repo
+                .expanded_status(&Job::default(), &dirs)
+                .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Msg::Index(result, status));
         });
     }
@@ -138,11 +137,14 @@ impl App {
                 self.popup = Some(Popup::Commit(draft));
             }
         }
-        self.sync_status();
+        self.read_status();
         self.refresh_history();
         self.read_outgoing();
     }
     pub(super) fn toggle_mark(&mut self) {
+        if self.expand_directory() {
+            return;
+        }
         if let Some((_, f)) = self.working() {
             let path = f.path.clone();
             if !self.marked.remove(&path) {

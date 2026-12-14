@@ -19,7 +19,12 @@ use std::io::{self, IsTerminal, Write};
 use std::sync::mpsc;
 use std::thread;
 
+static INPUT_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn input_mode(enabled: bool) -> io::Result<()> {
+    if INPUT_ACTIVE.swap(enabled, std::sync::atomic::Ordering::SeqCst) == enabled {
+        return Ok(());
+    }
     use event::{
         DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
     };
@@ -101,6 +106,11 @@ fn run() -> Result<()> {
         "GitaRus needs an interactive terminal."
     );
     let mut terminal = ratatui::try_init()?;
+    let restore_terminal = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = input_mode(false);
+        restore_terminal(info);
+    }));
     let result = (|| -> Result<()> {
         input_mode(true)?;
         let (tx, rx) = mpsc::channel();
@@ -119,7 +129,7 @@ fn run() -> Result<()> {
         while !app.quit {
             let frame = terminal.draw(|f| ui::draw(f, &app))?;
             let split = ui::panes_side_by_side(frame.area.width);
-            let first = rx.recv()?;
+            let first = app.next_message(&rx)?;
             for msg in std::iter::once(first).chain(rx.try_iter()).take(128) {
                 match msg {
                     Msg::Input(event) => {

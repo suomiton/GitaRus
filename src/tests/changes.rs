@@ -113,6 +113,7 @@ fn first_push_then_pull_with_rebase_preserves_untracked_and_blocks_dirty_files()
     assert_eq!(f.git(&["rev-parse", "--abbrev-ref", "@{u}"]), "origin/main");
     until(&mut app, &rx, |a| {
         a.outgoing.as_ref().is_some_and(|o| o.commits.is_empty())
+            && a.status.as_ref().is_some_and(|s| s.pull_source.is_some())
     });
     assert!(screen(&app, 120).contains("No unpushed commits"));
 
@@ -158,6 +159,7 @@ fn first_push_then_pull_with_rebase_preserves_untracked_and_blocks_dirty_files()
     f.write("local", "local");
     f.git(&["add", "local"]);
     f.git(&["commit", "-qm", "Local"]);
+    until(&mut app, &rx, |a| a.outgoing.is_some());
     key(&mut app, Char('p'));
     assert!(app.pending_branch.is_none());
     apply_branch(&mut app);
@@ -331,4 +333,21 @@ fn push_requires_a_loaded_target_and_unmodified_shortcut() {
     apply_branch(&mut app);
     assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("destination changed")));
     assert!(f.git(&["ls-remote", "--heads", "origin"]).is_empty());
+}
+
+#[test]
+fn untracked_folders_expand_on_demand_for_individual_staging() {
+    let f = Fixture::new();
+    fs::create_dir(f.root().join("folder")).unwrap();
+    f.write("folder/first", "one");
+    f.write("folder/second", "two");
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.status.is_some());
+    assert!(app.working().unwrap().1.untracked_directory());
+    key(&mut app, Enter);
+    until(&mut app, &rx, |a| {
+        a.status.as_ref().unwrap().files.len() == 2
+    });
+    space(&mut app, &rx);
+    assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "folder/first");
 }

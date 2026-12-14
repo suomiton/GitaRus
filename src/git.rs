@@ -50,6 +50,10 @@ impl File {
         }
     }
 
+    pub fn untracked_directory(&self) -> bool {
+        self.status == "?" && self.path.as_os_str().as_encoded_bytes().ends_with(b"/")
+    }
+
     fn paths(&self, command: &mut Command) {
         command.arg("--");
         if let Some(old) = &self.old {
@@ -319,7 +323,7 @@ impl Repo {
             "--porcelain=v2",
             "--branch",
             "-z",
-            "-uall",
+            "-unormal",
         ]))?)?;
         status.pending_rebase = self.pending_rebase(job)?;
         if let Some(branch) = status
@@ -361,6 +365,43 @@ impl Repo {
             status.sequence = self.pending_sequence(job)?;
         }
         status.pending_merge = self.pending_merge(job)?;
+        Ok(status)
+    }
+
+    pub fn expanded_status(
+        &self,
+        job: &Job,
+        expanded: &std::collections::BTreeSet<PathBuf>,
+    ) -> Result<Status> {
+        let mut status = self.status(job)?;
+        if expanded.is_empty() {
+            return Ok(status);
+        }
+        let mut files = Vec::new();
+        for (side, file) in status.files {
+            if file.untracked_directory() && expanded.contains(&file.path) {
+                let mut cmd = self.cmd(&["ls-files", "--others", "--exclude-standard", "-z", "--"]);
+                cmd.arg(&file.path);
+                files.extend(
+                    job.bytes(cmd)?
+                        .split(|b| *b == 0)
+                        .filter(|p| !p.is_empty())
+                        .map(|p| {
+                            (
+                                side,
+                                File {
+                                    path: path(p),
+                                    status: "?".into(),
+                                    old: None,
+                                },
+                            )
+                        }),
+                );
+            } else {
+                files.push((side, file));
+            }
+        }
+        status.files = files;
         Ok(status)
     }
 
@@ -573,7 +614,14 @@ impl Repo {
                 let metadata = self.root.join(&file.path).symlink_metadata()?;
                 if !(metadata.is_file() || metadata.is_symlink()) {
                     return Ok(Patch {
-                        lines: vec!["Untracked directory or special file".into()],
+                        lines: vec![
+                            if file.untracked_directory() {
+                                "Enter to list files in this directory"
+                            } else {
+                                "Untracked special file"
+                            }
+                            .into(),
+                        ],
                         truncated: false,
                         match_line: 0,
                     });

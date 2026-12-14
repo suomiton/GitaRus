@@ -45,15 +45,20 @@ struct FetchSpec {
 impl FetchSpec {
     fn branch_name(&self, reference: &[u8]) -> Option<OsString> {
         let source = self.source.strip_prefix("refs/heads/")?;
-        if let Some((before, after)) = self.destination.split_once('*') {
-            let matched = reference
-                .strip_prefix(before.as_bytes())?
-                .strip_suffix(after.as_bytes())?;
-            let (left, right) = source.split_once('*')?;
-            Some(path(&[left.as_bytes(), matched, right.as_bytes()].concat()).into_os_string())
-        } else {
-            (self.destination.as_bytes() == reference).then(|| OsString::from(source))
-        }
+        map_ref(self.destination.as_bytes(), source.as_bytes(), reference)
+            .map(|name| path(&name).into_os_string())
+    }
+}
+
+pub fn map_ref(pattern: &[u8], destination: &[u8], reference: &[u8]) -> Option<Vec<u8>> {
+    if let Some(i) = pattern.iter().position(|b| *b == b'*') {
+        let matched = reference
+            .strip_prefix(&pattern[..i])?
+            .strip_suffix(&pattern[i + 1..])?;
+        let j = destination.iter().position(|b| *b == b'*')?;
+        Some([&destination[..j], matched, &destination[j + 1..]].concat())
+    } else {
+        (pattern == reference).then(|| destination.to_vec())
     }
 }
 

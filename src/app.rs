@@ -332,6 +332,7 @@ pub struct App {
     pub status: Option<Status>,
     pub index_busy: bool,
     pub marked: BTreeSet<PathBuf>,
+    expanded_dirs: BTreeSet<PathBuf>,
     pub outgoing: Option<Outgoing>,
     outgoing_task: Task,
     outgoing_limit: usize,
@@ -362,6 +363,7 @@ pub struct App {
     limit: usize,
     status_task: Task,
     detail_task: Task,
+    detail_due: Option<std::time::Instant>,
     files_task: Task,
     patch_task: Task,
     pub quit: bool,
@@ -381,6 +383,7 @@ impl App {
             popup: None,
             status: None,
             marked: BTreeSet::new(),
+            expanded_dirs: BTreeSet::new(),
             index_busy: false,
             outgoing: None,
             outgoing_task: Task::default(),
@@ -411,6 +414,7 @@ impl App {
             limit: PREVIEW_BYTES,
             status_task: Task::default(),
             detail_task: Task::default(),
+            detail_due: None,
             files_task: Task::default(),
             patch_task: Task::default(),
             quit: false,
@@ -434,8 +438,13 @@ impl App {
     }
     pub fn read_status(&mut self) {
         self.status_error = None;
-        self.status_task
-            .start(&self.repo, &self.tx, |r, j| r.status(j), Msg::Status);
+        let dirs = self.expanded_dirs.clone();
+        self.status_task.start(
+            &self.repo,
+            &self.tx,
+            move |r, j| r.expanded_status(j, &dirs),
+            Msg::Status,
+        );
     }
     fn new_history(&mut self, search: Option<Search>) -> History {
         self.generation += 1;
@@ -447,7 +456,25 @@ impl App {
             search,
         )
     }
+    pub fn next_message(&mut self, rx: &mpsc::Receiver<Msg>) -> Result<Msg> {
+        if let Some(deadline) = self.detail_due {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if !remaining.is_zero() {
+                match rx.recv_timeout(remaining) {
+                    Ok(message) => return Ok(message),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        anyhow::bail!("Event channel closed")
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            }
+            self.read_detail();
+        }
+        Ok(rx.recv()?)
+    }
+
     fn read_detail(&mut self) {
+        self.detail_due = None;
         self.detail = None;
         self.detail_error = None;
         self.parent = 0;
@@ -637,6 +664,9 @@ impl App {
         if self.view == View::Changes && view != View::Changes {
             self.marked.clear();
             self.notice = None;
+        }
+        if self.detail_due.take().is_some() && view == View::Files {
+            self.read_detail();
         }
         self.files_task.invalidate();
         self.patch_task.invalidate();
@@ -937,6 +967,18 @@ impl App {
     fn back(&mut self) {
         match (self.focus, self.view) {
             (Focus::Preview, _) => self.focus = Focus::List,
+            (Focus::List, View::Changes) => {
+                if let Some((_, file)) = self.working()
+                    && let Some(dir) = self
+                        .expanded_dirs
+                        .iter()
+                        .find(|dir| file.path.starts_with(dir))
+                        .cloned()
+                {
+                    self.expanded_dirs.remove(&dir);
+                    self.read_status();
+                }
+            }
             (Focus::List, View::Files) => self.show(View::History),
             (Focus::List, View::History) if self.results.is_some() => self.act(Action::ClearSearch),
             (Focus::List, View::Branches) if !self.branches.filter.is_empty() => {
@@ -955,7 +997,21 @@ impl App {
             View::Branches => self.branches.branch().is_some(),
         }
     }
+    fn expand_directory(&mut self) -> bool {
+        if self.view == View::Changes
+            && let Some((_, file)) = self.working()
+            && file.untracked_directory()
+        {
+            self.expanded_dirs.insert(file.path.clone());
+            self.read_status();
+            return true;
+        }
+        false
+    }
     fn open(&mut self) {
+        if self.expand_directory() {
+            return;
+        }
         if self.view == View::Branches
             && self.branches.error.is_none()
             && self.branches.toggle_folder()
@@ -997,7 +1053,11 @@ impl App {
                 let index = self.history().index;
                 self.history_mut().select(delta);
                 if self.history().index != index {
-                    self.read_detail();
+                    self.detail = None;
+                    self.detail_error = None;
+                    self.detail_task.invalidate();
+                    self.detail_due =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(75));
                 }
             }
             View::Changes | View::Files => {

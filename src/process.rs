@@ -146,12 +146,24 @@ pub(crate) fn checked(cmd: GitCommand) -> Result<Vec<u8>> {
 
 // Git keeps the terminal on stdin for hooks and credentials. Drain both output
 // pipes concurrently so either stream can fill without blocking the other.
-pub(crate) fn run_write(mut cmd: GitCommand) -> Result<()> {
+pub(crate) fn run_write(cmd: GitCommand) -> Result<()> {
+    run_with_input(cmd, None)
+}
+
+pub(crate) fn run_with_input(mut cmd: GitCommand, input: Option<Vec<u8>>) -> Result<()> {
     let forward = matches!(cmd.console.output, WriteOutput::Terminal);
-    cmd.stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::inherit()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     let (mut child, run) = cmd.start_write()?;
+    let writer = input.map(|bytes| {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        thread::spawn(move || stdin.write_all(&bytes))
+    });
     let mut stdout = run.reader(child.stdout.take().unwrap(), Kind::Stdout);
     let output = thread::spawn(move || -> io::Result<()> {
         let mut buf = [0; 8192];
@@ -167,7 +179,37 @@ pub(crate) fn run_write(mut cmd: GitCommand) -> Result<()> {
             }
         }
     });
-    let mut errors = run.reader(child.stderr.take().unwrap(), Kind::Stderr);
+    let errors = run.reader(child.stderr.take().unwrap(), Kind::Stderr);
+    let tail = read_stderr(errors, forward);
+    if tail.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    let output = output
+        .join()
+        .map_err(|_| anyhow::anyhow!("Git stdout reader panicked"));
+    let written = writer.map(|w| {
+        w.join()
+            .map_err(|_| anyhow::anyhow!("Git stdin writer panicked"))
+    });
+    let status = status?;
+    let tail = tail?;
+    output??;
+    run.line(Kind::Status, &status.to_string());
+    if !status.success() {
+        let msg = String::from_utf8_lossy(&tail);
+        if msg.trim().is_empty() {
+            bail!("Git exited with {status}");
+        }
+        bail!("{}", msg.trim());
+    }
+    if let Some(result) = written {
+        result??;
+    }
+    Ok(())
+}
+
+fn read_stderr(mut errors: impl Read, forward: bool) -> io::Result<Vec<u8>> {
     let mut buffer = [0; 4096];
     let mut tail = Vec::new();
     let terminal = io::stderr().is_terminal();
@@ -186,15 +228,5 @@ pub(crate) fn run_write(mut cmd: GitCommand) -> Result<()> {
             tail.drain(..tail.len() - 16384);
         }
     }
-    let status = child.wait()?;
-    output.join().expect("Git stdout reader panicked")?;
-    run.line(Kind::Status, &status.to_string());
-    if !status.success() {
-        let msg = String::from_utf8_lossy(&tail);
-        if msg.trim().is_empty() {
-            bail!("Git exited with {status}");
-        }
-        bail!("{}", msg.trim());
-    }
-    Ok(())
+    Ok(tail)
 }

@@ -1,8 +1,7 @@
 use crate::git::{File, Repo, Side, label, path};
-use crate::process::{Job, run_write};
+use crate::process::{Job, run_with_input, run_write};
 use anyhow::{Context, Result, ensure};
 use std::ffi::OsString;
-use std::io::Write;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushTarget {
@@ -125,26 +124,23 @@ impl Repo {
     }
     pub fn change_index(&self, side: Side, files: &[File]) -> Result<()> {
         ensure!(!files.is_empty(), "Select a file first");
-        let mut paths = tempfile::NamedTempFile::new()?;
+        let mut paths = Vec::new();
         for file in files {
             if file.status == "R"
                 && let Some(source) = &file.old
             {
-                paths.write_all(source.as_os_str().as_encoded_bytes())?;
-                paths.write_all(&[0])?;
+                paths.extend_from_slice(source.as_os_str().as_encoded_bytes());
+                paths.push(0);
             }
-            paths.write_all(file.path.as_os_str().as_encoded_bytes())?;
-            paths.write_all(&[0])?;
+            paths.extend_from_slice(file.path.as_os_str().as_encoded_bytes());
+            paths.push(0);
         }
-        paths.flush()?;
-        let mut input = OsString::from("--pathspec-from-file=");
-        input.push(paths.path());
         let mut cmd = match side {
             Side::Staged => self.cmd(&["reset", "-q"]),
             Side::Unstaged | Side::Conflicted => self.cmd(&["add", "-A"]),
         };
-        cmd.arg(input).arg("--pathspec-file-nul");
-        run_write(cmd)
+        cmd.args(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+        run_with_input(cmd, Some(paths))
     }
 
     // Use Git's push and upstream atoms, including any configured push refspec.
@@ -239,16 +235,28 @@ impl Repo {
         branch: &[u8],
     ) -> Result<Option<String>> {
         if reference.is_empty() {
-            // Git can omit the push atom for a first push or a triangular workflow.
-            return Ok(self
-                .branches(job)?
-                .items
-                .into_iter()
-                .find(|b| {
-                    b.remote.as_deref() == Some(remote) && b.name.as_encoded_bytes() == branch
-                })
-                .map(|b| b.oid));
+            let mut query = self.cmd(&["config", "--null", "--get-all"]);
+            query.arg(format!("remote.{remote}.fetch"));
+            let specs = job.bytes_with_codes(query, &[0, 1])?;
+            let source = [b"refs/heads/".as_slice(), branch].concat();
+            for spec in specs.split(|b| *b == 0) {
+                let Some(colon) = spec.iter().position(|b| *b == b':') else {
+                    continue;
+                };
+                let from = spec[..colon].strip_prefix(b"+").unwrap_or(&spec[..colon]);
+                let to = &spec[colon + 1..];
+                if let Some(mapped) = crate::branches::map_ref(from, to, &source)
+                    && let Some(tip) = self.ref_tip(job, &mapped)?
+                {
+                    return Ok(Some(tip));
+                }
+            }
+            return Ok(None);
         }
+        self.ref_tip(job, reference)
+    }
+
+    fn ref_tip(&self, job: &Job, reference: &[u8]) -> Result<Option<String>> {
         let mut verify = self.cmd(&["rev-parse", "--verify", "--quiet"]);
         verify.arg(path(reference));
         let oid = String::from_utf8(job.bytes_with_codes(verify, &[0, 1])?)?;

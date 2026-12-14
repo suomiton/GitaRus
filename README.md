@@ -1,6 +1,6 @@
 # GitaRus
 
-GitaRus is a lightweight Git client for the terminal, written in Rust. Open it in a repository to see what you’re about to commit, browse the history, or find out who changed a line and when.
+GitaRus is a lightweight Git TUI client written in Rust, with an interface inspired by btop and Neovim. Open it in a repository to see what you’re about to commit, browse the history, or find out who changed a line and when.
 
 ## Run
 

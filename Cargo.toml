@@ -2,7 +2,7 @@
 name = "gitarus"
 version = "0.1.0"
 edition = "2024"
-description = "A lightweight Git client for reviewing changes and browsing history in the terminal"
+description = "A lightweight Git TUI client written in Rust, with an interface inspired by btop and Neovim."
 
 [dependencies]
 anyhow = "1"

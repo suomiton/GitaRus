@@ -196,7 +196,7 @@ fn root_rename_binary_unborn_and_worktree() {
             None,
         )
         .unwrap();
-    assert_eq!(files[0].status, 'A');
+    assert_eq!(files[0].status, "A");
     f.git(&["mv", name, "renamed file"]);
     let status = repo.status(&job).unwrap();
     let file = &status.files[0].1;
@@ -415,6 +415,14 @@ fn conflicting_path_has_one_review_entry() {
     assert_eq!(status.files.len(), 1);
     let (side, path) = &status.files[0];
     assert_eq!(*side, Side::Conflicted);
+    assert_eq!(path.status, "UU");
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.status.is_some());
+    key(&mut app, KeyCode::Char(' '));
+    until(&mut app, &rx, |a| !a.index_busy);
+    assert!(matches!(app.popup, Some(Popup::StageWarning(..))));
+    key(&mut app, KeyCode::Esc);
+    assert!(!f.git(&["ls-files", "-u"]).is_empty());
     assert!(
         repo.patch(&job, path, &Source::Work(*side), PREVIEW_BYTES, None)
             .unwrap()

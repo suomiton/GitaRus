@@ -279,3 +279,45 @@ fn divergent_merge_uses_the_reviewed_tip_and_keeps_both_histories() {
         "base\nfeature\nmain"
     );
 }
+
+#[test]
+fn paused_cherry_pick_revert_and_am_offer_their_own_recovery_steps() {
+    use crate::recovery::Step;
+    for command in ["cherry-pick", "revert", "am"] {
+        let f = Fixture::new();
+        f.write("file", "base\n");
+        f.commit_all("Base");
+        f.git(&["switch", "-qc", "topic"]);
+        f.write("file", "topic\n");
+        f.commit_all("Topic");
+        let patch = f.git(&["format-patch", "-1", "--stdout"]);
+        f.git(&["switch", "main"]);
+        f.write("file", "main\n");
+        let original = f.commit_all("Main");
+        let mut git = Command::new("git");
+        git.current_dir(f.root()).arg(command);
+        if command == "am" {
+            let storage = tempdir().unwrap();
+            let mail = storage.path().join("message");
+            fs::write(&mail, patch + "\n").unwrap();
+            let result = git.arg("--3way").arg(mail).output().unwrap();
+            assert!(!result.status.success());
+        } else {
+            assert!(!git.arg("topic").output().unwrap().status.success());
+        }
+        let (mut app, rx) = f.app();
+        until(&mut app, &rx, |a| a.status.is_some());
+        assert_eq!(app.status.as_ref().unwrap().operation_name(), Some(command));
+        assert!(!app.actions().iter().any(|a| matches!(
+            a,
+            Action::Commit | Action::Branch(BranchOp::Sequence(Step::Continue, _))
+        )));
+        choose_action(&mut app, |a| {
+            matches!(a, Action::Branch(BranchOp::Sequence(Step::Abort, _)))
+        });
+        apply_branch(&mut app);
+        assert!(app.popup.is_none());
+        assert_eq!(f.git(&["rev-parse", "HEAD"]), original);
+        assert_eq!(f.git(&["status", "--porcelain"]), "");
+    }
+}

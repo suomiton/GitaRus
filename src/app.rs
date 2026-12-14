@@ -22,6 +22,7 @@ pub enum Msg {
     Input(std::io::Result<Event>),
     IntegrationPreview(u64, Outcome<Vec<String>>),
     Branches(u64, Outcome<Branches>),
+    StageWarning(Vec<File>, String),
     Index(Outcome<String>, Outcome<Status>),
     Outgoing(u64, Outcome<Outgoing>),
     Status(u64, Outcome<Status>),
@@ -309,6 +310,7 @@ fn edit_text(value: &mut String, cursor: &mut usize, key: KeyCode) {
 }
 
 pub enum Popup {
+    StageWarning(Vec<File>, String),
     Commit(Draft),
     ChangeError(String),
     Outgoing(usize),
@@ -523,6 +525,11 @@ impl App {
 
     pub fn update(&mut self, msg: Msg) {
         match msg {
+            Msg::StageWarning(files, warning) => {
+                self.index_busy = false;
+                self.notice = None;
+                self.popup = Some(Popup::StageWarning(files, warning));
+            }
             Msg::Index(result, status) => {
                 self.index_busy = false;
                 match result {
@@ -723,6 +730,13 @@ impl App {
                     actions.push(Action::Branch(BranchOp::ContinueMerge(merge.clone())));
                 }
                 actions.push(Action::Branch(BranchOp::AbortMerge(merge.clone())));
+            } else if let Some(state) = &status.sequence {
+                use crate::recovery::Step;
+                for step in [Step::Continue, Step::Skip, Step::Abort] {
+                    if resolved || !matches!(step, Step::Continue) {
+                        actions.push(Action::Branch(BranchOp::Sequence(step, state.clone())));
+                    }
+                }
             }
         }
         if self.view == View::Changes {
@@ -734,7 +748,7 @@ impl App {
                     Action::EditFile,
                 ]);
             }
-            if rebase.is_none() && self.has_staged() {
+            if status.and_then(Status::operation_name).is_none() && self.has_staged() {
                 actions.push(Action::Commit);
             }
             actions.extend([Action::Outgoing, Action::Push, Action::Pull]);
@@ -744,8 +758,7 @@ impl App {
             let can_switch = selected.is_some_and(|b| !b.current);
             if can_switch {
                 actions.push(Action::CheckoutBranch);
-                if rebase.is_none()
-                    && status.is_none_or(|s| s.pending_merge.is_none())
+                if status.and_then(Status::operation_name).is_none()
                     && let (Some(selected), Some(current)) = (selected, self.branches.current())
                 {
                     for kind in [IntegrationKind::Merge, IntegrationKind::Rebase] {
@@ -816,13 +829,10 @@ impl App {
             Action::Mark => self.toggle_mark(),
             Action::Section => self.switch_section(),
             Action::Commit => {
-                if self
-                    .status
-                    .as_ref()
-                    .is_some_and(|s| s.pending_rebase.is_some())
-                {
-                    self.notice =
-                        Some("Use F1 → Continue rebase to commit the staged resolution.".into());
+                if let Some(name) = self.status.as_ref().and_then(Status::operation_name) {
+                    self.notice = Some(format!(
+                        "Use F1 → Continue {name} to commit the staged resolution."
+                    ));
                 } else if self.has_staged() {
                     self.popup = Some(Popup::Commit(Draft::default()));
                 } else {
@@ -1076,6 +1086,11 @@ impl App {
         }
         if let Some(popup) = self.popup.take() {
             match popup {
+                Popup::StageWarning(files, warning) => match key.code {
+                    Enter => self.update_index(Side::Conflicted, files, true),
+                    Esc => {}
+                    _ => self.popup = Some(Popup::StageWarning(files, warning)),
+                },
                 Popup::Commit(mut draft) => match key.code {
                     Esc => {}
                     Enter if !draft.message.trim().is_empty() => self.pending_change = Some(draft),

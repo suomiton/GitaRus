@@ -89,13 +89,30 @@ impl App {
                 .map(|(_, f)| f.clone())
                 .collect()
         };
+        self.update_index(side, files, false);
+    }
+    pub(super) fn update_index(
+        &mut self,
+        side: Side,
+        files: Vec<crate::git::File>,
+        confirmed: bool,
+    ) {
         self.status_task.invalidate();
         self.index_busy = true;
         self.notice = Some("Updating the index…".into());
         let (repo, tx) = (self.repo.clone(), self.tx.clone());
         thread::spawn(move || {
-            let result = repo
-                .change_index(side, &files)
+            let checked = if side == Side::Conflicted && !confirmed {
+                repo.conflict_warning(&files)
+            } else {
+                Ok(None)
+            };
+            if let Ok(Some(message)) = checked {
+                let _ = tx.send(Msg::StageWarning(files, message));
+                return;
+            }
+            let result = checked
+                .and_then(|_| repo.change_index(side, &files))
                 .map(|()| {
                     let verb = if side == Side::Staged {
                         "Unstaged"

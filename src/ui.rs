@@ -179,6 +179,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         ""
     };
     let footer_text = match &app.popup {
+        Some(Popup::StageWarning(..)) => " Enter stage anyway   Esc cancel".into(),
         Some(Popup::Commit(_)) => " Enter commit   F3 newline   Esc cancel".to_owned(),
         Some(Popup::ChangeError(_)) => " Enter / Esc close".to_owned(),
         Some(Popup::Outgoing(_)) => " ↑↓ scroll   PgUp/PgDn page   Esc close".to_owned(),
@@ -206,6 +207,11 @@ pub fn draw(f: &mut Frame, app: &App) {
                 .is_some_and(|s| s.pending_merge.is_some()) =>
         {
             format!(" Merge in progress   F1 merge actions   Tab views{edit_hint}")
+        }
+        None if matches!(app.view, View::Changes | View::Branches)
+            && let Some(name) = app.status.as_ref().and_then(|s| s.operation_name()) =>
+        {
+            format!(" {name} in progress   F1 recovery actions   Tab views{edit_hint}")
         }
         None if app.view == View::Changes => {
             let navigation = app.notice.as_deref().unwrap_or(hints);
@@ -235,6 +241,12 @@ pub fn draw(f: &mut Frame, app: &App) {
             draw_rows(f, inner, actions.len(), *i, true, |n| {
                 Line::from(actions[n].title(app))
             });
+        }
+        Some(Popup::StageWarning(_, warning)) => {
+            let outer = centered(body, 80, 10);
+            f.render_widget(Clear, outer);
+            let inner = content(f, outer, "Review conflicted files", true);
+            note(f, inner, warning, GOLD);
         }
         Some(Popup::Commit(draft)) => commit_dialog(f, body, app, draft),
         Some(Popup::ChangeError(error)) => {
@@ -454,7 +466,7 @@ fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
     if let BranchOp::Integrate(op) = &dialog.operation {
         let outer = centered(area, 82, 15);
         f.render_widget(Clear, outer);
-        let inner = content(f, outer, dialog.operation.title(), true);
+        let inner = content(f, outer, &dialog.operation.title(), true);
         let mut lines = vec![
             Line::from(text(op.description(), BLUE).bold()),
             Line::default(),
@@ -471,7 +483,7 @@ fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
     }
     let outer = centered(area, 76, if dialog.error.is_some() { 12 } else { 7 });
     f.render_widget(Clear, outer);
-    let inner = content(f, outer, dialog.operation.title(), true);
+    let inner = content(f, outer, &dialog.operation.title(), true);
     let [desc, field, error] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Length(2),
@@ -619,10 +631,10 @@ fn draw_rows(
 }
 
 fn file_line(file: &File) -> Line<'static> {
-    let color = match file.status {
-        'A' | '?' => GREEN,
-        'D' => RED,
-        'U' => GOLD,
+    let color = match file.status.as_str() {
+        "A" | "?" => GREEN,
+        "D" => RED,
+        code if code.len() == 2 => GOLD,
         _ => BLUE,
     };
     Line::from(vec![

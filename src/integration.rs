@@ -1,6 +1,6 @@
 use crate::branches::Branch;
 use crate::git::{Repo, label};
-use crate::process::{Job, checked, run_write};
+use crate::process::{Job, checked};
 use anyhow::{Context, Result, ensure};
 use std::io::BufRead;
 
@@ -157,14 +157,8 @@ impl Integration {
 
     pub fn run(&self, repo: &Repo) -> Result<()> {
         let job = Job::default();
-        ensure!(
-            repo.pending_rebase(&job)?.is_none(),
-            "Finish or abort the current rebase first."
-        );
-        ensure!(
-            repo.pending_merge(&job)?.is_none(),
-            "Finish or abort the current merge first."
-        );
+        let status = repo.status(&job)?;
+        status.require_idle()?;
         let head = checked(repo.cmd(&["symbolic-ref", "--quiet", "HEAD"]))
             .context("Check out a local branch first")?;
         ensure!(
@@ -182,18 +176,12 @@ impl Integration {
         }
         match self.kind {
             IntegrationKind::Merge => {
-                repo.status(&job)?.require_clean("merging")?;
+                status.require_clean("merging")?;
                 let mut cmd = repo.cmd(&["merge", "--no-edit", "-m"]);
                 cmd.arg(self.description())
                     .arg("--")
                     .arg(&self.selected.oid);
-                if let Err(error) = run_write(cmd) {
-                    if repo.pending_merge(&job)?.is_some() {
-                        return Err(error.context("Merge paused. Resolve conflicted files and stage them in Changes, then choose Continue merge or Abort merge in F1."));
-                    }
-                    return Err(error);
-                }
-                Ok(())
+                repo.run_integration_step(cmd)
             }
             IntegrationKind::Rebase => {
                 let mut cmd = repo.cmd(&[
@@ -205,7 +193,7 @@ impl Integration {
                     "--no-fork-point",
                 ]);
                 cmd.arg(&self.selected.oid);
-                repo.run_rebase_step(cmd)
+                repo.run_integration_step(cmd)
             }
         }
     }

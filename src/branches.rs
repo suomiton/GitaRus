@@ -163,6 +163,7 @@ pub enum BranchOp {
     },
     Integrate(Box<crate::integration::Integration>),
     RebaseStep(RebaseAction, Box<PendingRebase>),
+    Sequence(crate::recovery::Step, crate::recovery::Sequence),
     ContinueMerge(crate::git::PendingMerge),
     AbortMerge(crate::git::PendingMerge),
     Remove(Branch),
@@ -200,6 +201,7 @@ impl BranchOp {
                 RebaseAction::Abort => "Rebase aborted",
             }
             .into(),
+            Self::Sequence(step, state) => format!("{} completed", state.title(*step)),
             Self::ContinueMerge(_) => "Merge completed".into(),
             Self::AbortMerge(_) => "Merge aborted".into(),
             Self::Remove(b) => format!("Deleted {}", b.display()),
@@ -212,11 +214,12 @@ impl BranchOp {
                 | Self::Pull(_)
                 | Self::Integrate(_)
                 | Self::RebaseStep(..)
+                | Self::Sequence(..)
                 | Self::ContinueMerge(_)
                 | Self::AbortMerge(_)
         )
     }
-    pub fn title(&self) -> &'static str {
+    pub fn title(&self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Push(_) => "Push branch",
             Self::Pull(_) => "Pull with rebase",
@@ -227,11 +230,13 @@ impl BranchOp {
             Self::Checkout { .. } => "Check out branch",
             Self::Integrate(op) => op.title(),
             Self::RebaseStep(action, _) => action.title(),
+            Self::Sequence(step, state) => return state.title(*step).into(),
             Self::ContinueMerge(_) => "Continue merge",
             Self::AbortMerge(_) => "Abort merge",
             Self::Remove(b) if b.remote.is_some() => "Delete branch on remote",
             Self::Remove(_) => "Delete local branch",
         }
+        .into()
     }
     pub fn description(&self) -> String {
         match self {
@@ -256,6 +261,7 @@ impl BranchOp {
             Self::Checkout { branch, .. } => format!("Switch working tree to {}", branch.display()),
             Self::Integrate(op) => op.description(),
             Self::RebaseStep(action, state) => action.description(state),
+            Self::Sequence(step, state) => state.description(*step),
             Self::ContinueMerge(_) => {
                 "Commit the staged merge result using the prepared merge message?".into()
             }
@@ -346,6 +352,7 @@ impl BranchOp {
                 run_write(cmd)?;
                 Ok(Some((None, local.clone())))
             }
+            Self::Sequence(step, state) => state.run(repo, *step).map(|()| None),
             Self::RebaseStep(action, state) => {
                 action.run(repo, state)?;
                 Ok(None)

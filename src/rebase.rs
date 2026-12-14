@@ -1,5 +1,5 @@
 use crate::git::{Repo, label, path};
-use crate::process::{GitCommand, Job, run_write};
+use crate::process::Job;
 use anyhow::{Result, ensure};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -79,7 +79,7 @@ impl RebaseAction {
         };
         let mut cmd = repo.cmd(&["rebase", flag]);
         cmd.env("GIT_EDITOR", ":");
-        repo.run_rebase_step(cmd)
+        repo.run_integration_step(cmd)
     }
 }
 
@@ -111,15 +111,5 @@ impl Repo {
             step: fs::read_to_string(dir.join(step_file))?,
             commit: (!commit.is_empty()).then_some(commit),
         }))
-    }
-
-    pub fn run_rebase_step(&self, cmd: GitCommand) -> Result<()> {
-        if let Err(error) = run_write(cmd) {
-            if self.pending_rebase(&Job::default())?.is_some() {
-                return Err(error.context("Rebase paused. Resolve conflicts and stage the files in Changes. Press F1 to continue, skip this commit, or abort."));
-            }
-            return Err(error);
-        }
-        Ok(())
     }
 }

@@ -247,7 +247,7 @@ fn unstaging_a_rename_preserves_the_working_copy_and_other_staged_paths() {
     f.git(&["add", "also staged"]);
     let repo = Repo::discover(f.root()).unwrap();
     let status = repo.status(&Job::default()).unwrap();
-    let (side, rename) = status.files.iter().find(|(_, f)| f.status == 'R').unwrap();
+    let (side, rename) = status.files.iter().find(|(_, f)| f.status == "R").unwrap();
     repo.change_index(*side, std::slice::from_ref(rename))
         .unwrap();
     assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "also staged");

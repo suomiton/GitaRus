@@ -8,6 +8,7 @@ mod git;
 mod integration;
 mod process;
 mod rebase;
+mod recovery;
 mod ui;
 
 use anyhow::{Result, ensure};
@@ -190,7 +191,7 @@ fn run() -> Result<()> {
                             read_next.send(())?;
                         }
                     }
-                    done @ Msg::Index(..) => {
+                    done @ (Msg::Index(..) | Msg::StageWarning(..)) => {
                         app.update(done);
                         read_next.send(())?;
                     }

@@ -61,10 +61,11 @@ impl PullSource {
             status.pull_source.as_ref() == Some(self),
             "Pull source or local branch changed. Review Changes again."
         );
+        status.require_idle()?;
         status.require_clean("pulling with rebase")?;
         let mut cmd = repo.cmd(&["pull", "--rebase", "--no-autostash", "--"]);
         cmd.arg(&self.remote).arg(&self.reference);
-        repo.run_rebase_step(cmd)
+        repo.run_integration_step(cmd)
     }
 }
 
@@ -98,10 +99,7 @@ impl PushTarget {
 impl Draft {
     pub fn commit(&self, repo: &Repo) -> Result<String> {
         ensure!(!self.message.trim().is_empty(), "Enter a commit message");
-        ensure!(
-            repo.pending_rebase(&Job::default())?.is_none(),
-            "Use F1 → Continue rebase to commit the staged resolution."
-        );
+        repo.status(&Job::default())?.require_idle()?;
         let mut cmd = repo.cmd(&["commit", "-m"]);
         cmd.arg(&self.message);
         run_write(cmd)?;
@@ -110,11 +108,26 @@ impl Draft {
 }
 
 impl Repo {
+    pub fn conflict_warning(&self, files: &[File]) -> Result<Option<String>> {
+        for file in files {
+            let mut cmd = self.cmd(&["diff", "--check", "--no-ext-diff", "--"]);
+            cmd.arg(&file.path);
+            let warnings = Job::default().bytes_with_codes(cmd, &[0, 2])?;
+            if !warnings.is_empty() {
+                let detail = String::from_utf8_lossy(&warnings);
+                return Ok(Some(format!(
+                    "{}\nStage the selected files as resolved anyway?",
+                    detail.lines().take(3).collect::<Vec<_>>().join("\n")
+                )));
+            }
+        }
+        Ok(None)
+    }
     pub fn change_index(&self, side: Side, files: &[File]) -> Result<()> {
         ensure!(!files.is_empty(), "Select a file first");
         let mut paths = tempfile::NamedTempFile::new()?;
         for file in files {
-            if file.status == 'R'
+            if file.status == "R"
                 && let Some(source) = &file.old
             {
                 paths.write_all(source.as_os_str().as_encoded_bytes())?;

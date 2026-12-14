@@ -36,7 +36,7 @@ fn string(bytes: &[u8]) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
-    pub status: char,
+    pub status: String,
     pub path: PathBuf,
     pub old: Option<PathBuf>,
 }
@@ -80,6 +80,7 @@ pub struct Status {
     pub pull_source: Option<crate::changes::PullSource>,
     pub divergence: Option<String>,
     pub unborn: bool,
+    pub sequence: Option<crate::recovery::Sequence>,
     pub pending_merge: Option<PendingMerge>,
     pub pending_rebase: Option<crate::rebase::PendingRebase>,
     pub files: Vec<(Side, File)>,
@@ -87,7 +88,7 @@ pub struct Status {
 
 impl Status {
     pub fn require_clean(&self, operation: &str) -> Result<()> {
-        if let Some((_, file)) = self.files.iter().find(|(_, f)| f.status != '?') {
+        if let Some((_, file)) = self.files.iter().find(|(_, f)| f.status != "?") {
             bail!(
                 "Commit or stash changes to {} before {operation}.",
                 file.name()
@@ -131,7 +132,7 @@ fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
                 unstaged.push((
                     Side::Unstaged,
                     File {
-                        status: '?',
+                        status: "?".into(),
                         path: path(&record[2..]),
                         old: None,
                     },
@@ -153,7 +154,7 @@ fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
             conflicts.push((
                 Side::Conflicted,
                 File {
-                    status: 'U',
+                    status: string(fields[1]),
                     path: name,
                     old: None,
                 },
@@ -171,7 +172,7 @@ fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
                 continue;
             }
             let file = File {
-                status: code,
+                status: code.to_string(),
                 path: name.clone(),
                 old: if matches!(code, 'R' | 'C') {
                     old.clone()
@@ -356,6 +357,9 @@ impl Repo {
                 status.remote = Some(label(&string(name)));
             }
         }
+        if status.pending_rebase.is_none() {
+            status.sequence = self.pending_sequence(job)?;
+        }
         status.pending_merge = self.pending_merge(job)?;
         Ok(status)
     }
@@ -537,7 +541,7 @@ impl Repo {
                 (None, first)
             };
             files.push(File {
-                status: code,
+                status: code.to_string(),
                 path: name,
                 old,
             });
@@ -565,7 +569,7 @@ impl Repo {
         let mut codes = vec![0];
         let mut cmd = match source {
             Source::Commit(range) => self.compare(range, &options),
-            Source::Work(Side::Unstaged) if file.status == '?' => {
+            Source::Work(Side::Unstaged) if file.status == "?" => {
                 let metadata = self.root.join(&file.path).symlink_metadata()?;
                 if !(metadata.is_file() || metadata.is_symlink()) {
                     return Ok(Patch {

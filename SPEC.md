@@ -13,7 +13,8 @@ Draw the interface as soon as the repository is identified. Load status and the 
 Use the rounded panels, focused borders, restrained colors, and compact labels of [appi-dashboard](https://github.com/suomiton/appi-dashboard). Take split panes and a persistent status line from Neovim. Use arrow keys throughout. In a wide terminal, keep the list and its preview visible together. In a narrow terminal, give the focused pane the available width.
 
 ```text
- GitaRus   appi-dashboard · main       [Changes]   History   Branches
+ GitaRus   appi-dashboard       Branch main       Remote origin
+ [Changes]   History   Branches
 ╭ Files ─────────────────╮ ╭ Staged · src/config.rs ───────────────────────────╮
 │ Staged                 │ │ @@ -8 +8 @@                                       │
 │ ▸ M  src/config.rs     │ │ -const TIMEOUT_SECS: u64 = 10;                    │
@@ -32,7 +33,8 @@ Use the rounded panels, focused borders, restrained colors, and compact labels o
 | ← | Focus the list when it is visible beside the preview. At the left edge, keep the current selection. |
 | Enter / Esc | Activate the selected item or return. In a text field, arrows edit or navigate the text and Esc returns to browsing. |
 | F1 | Open or close the Actions popup for the current view. |
-| s | Open the search form on the History tab. |
+| s | Open history search or filter the Branches tab by local or remote-qualified branch name. |
+| n in Branches | Create a local branch from the selected starting point. |
 
 Moving the highlight updates the preview. A repository-changing action runs when the user activates its named menu item or applies its form. The footer shows controls for the focused pane.
 
@@ -58,9 +60,12 @@ History search offers **Commit message** and **Changed lines**, with filters for
 
 List local branches and group remote-tracking branches by remote. Keep names such as `origin/main` and `upstream/main` visible in previews and action labels. Show the current branch, its configured upstream, and ahead/behind counts against the last fetched state.
 
+Keep the checked-out branch and its configured tracking remote in the header across tabs and dialogs. Show **Remote none** when there is no remote and show the commit ID when HEAD is detached. Moving through the branch list changes only the selection. Enter opens actions for that branch.
+
 | Action | Behavior |
 | --- | --- |
-| Create or switch branch | Name the starting commit or target branch. Surface Git’s explanation if local edits prevent the switch. |
+| Create or switch branch | Create locally or on a named remote from the selected commit. Remote creation requires an unused destination or an identical tip. Check out remote branches through a local tracking branch. Surface Git’s explanation if local edits prevent the switch. |
+| Delete branch | Confirm the selected local or remote target. Use Git’s merged-branch check locally. On a remote, require its tip to match the selected remote-tracking commit. |
 | Fetch | Fetch the selected remote or all configured fetch targets. Refresh refs and the graph as results arrive. |
 | Merge | With `feature/login` checked out, label the action **Merge upstream/main into feature/login**. Preview incoming commits and fast-forward eligibility, then run Git’s merge. |
 | Rebase | Label the same selection **Rebase feature/login onto upstream/main**. Preview the commits expected to replay and identify that replayed commits get new IDs. |

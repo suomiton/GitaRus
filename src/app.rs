@@ -1,3 +1,5 @@
+use crate::branch_list::{BranchDialog, BranchList};
+use crate::branches::{BranchKey, BranchOp, Branches};
 use crate::git::{
     Commit, Comparison, Detail, File, PREVIEW_BYTES, Patch, Repo, Row, Search, Side, Source, Status,
 };
@@ -10,6 +12,7 @@ use std::thread;
 type Outcome<T> = Result<T, String>;
 pub enum Msg {
     Input(std::io::Result<Event>),
+    Branches(u64, Outcome<Branches>),
     Status(u64, Outcome<Status>),
     Page(u64, Outcome<Vec<Row>>, bool),
     Detail(u64, Outcome<Detail>),
@@ -131,6 +134,19 @@ pub enum View {
     Changes,
     History,
     Files,
+    Branches,
+}
+impl View {
+    pub fn is_history(self) -> bool {
+        matches!(self, Self::History | Self::Files)
+    }
+    pub fn tab(self) -> usize {
+        match self {
+            Self::Changes => 0,
+            Self::History | Self::Files => 1,
+            Self::Branches => 2,
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -142,6 +158,12 @@ pub enum Focus {
 pub enum Action {
     Search,
     ClearSearch,
+    CreateBranch,
+    PublishBranch(String),
+    CheckoutBranch,
+    DeleteBranch,
+    FindBranch,
+    FetchBranches,
     Scope,
     Metadata,
     Parent(usize),
@@ -153,6 +175,12 @@ impl Action {
     pub fn title(&self, app: &App) -> String {
         match self {
             Self::Search => "Search history…".into(),
+            Self::PublishBranch(r) => format!("Create branch on {r}…"),
+            Self::CreateBranch => "Create local branch…".into(),
+            Self::CheckoutBranch => "Check out branch…".into(),
+            Self::DeleteBranch => "Delete branch…".into(),
+            Self::FindBranch => "Search branches…".into(),
+            Self::FetchBranches => "Fetch branches…".into(),
             Self::ClearSearch => "Return to graph".into(),
             Self::Scope => if app.all {
                 "Show current HEAD"
@@ -210,42 +238,44 @@ impl Form {
             }
             _ if (1..=5).contains(&self.row) => {
                 let value = &mut self.fields[self.row - 1];
-                let prev = value[..self.cursor]
-                    .char_indices()
-                    .next_back()
-                    .map_or(0, |(p, _)| p);
-                let next = self.cursor
-                    + value[self.cursor..]
-                        .chars()
-                        .next()
-                        .map_or(0, char::len_utf8);
-                match key {
-                    KeyCode::Left => self.cursor = prev,
-                    KeyCode::Right => self.cursor = next,
-                    KeyCode::Home => self.cursor = 0,
-                    KeyCode::End => self.cursor = value.len(),
-                    KeyCode::Backspace => {
-                        value.replace_range(prev..self.cursor, "");
-                        self.cursor = prev;
-                    }
-                    KeyCode::Delete => {
-                        value.replace_range(self.cursor..next, "");
-                    }
-                    KeyCode::Char(c) if !c.is_control() => {
-                        value.insert(self.cursor, c);
-                        self.cursor += c.len_utf8();
-                    }
-                    _ => {}
-                }
+                edit_text(value, &mut self.cursor, key);
             }
             _ => {}
         }
     }
 }
 
+fn edit_text(value: &mut String, cursor: &mut usize, key: KeyCode) {
+    let prev = value[..*cursor]
+        .char_indices()
+        .next_back()
+        .map_or(0, |(p, _)| p);
+    let next = *cursor + value[*cursor..].chars().next().map_or(0, char::len_utf8);
+    match key {
+        KeyCode::Left => *cursor = prev,
+        KeyCode::Right => *cursor = next,
+        KeyCode::Home => *cursor = 0,
+        KeyCode::End => *cursor = value.len(),
+        KeyCode::Backspace => {
+            value.replace_range(prev..*cursor, "");
+            *cursor = prev;
+        }
+        KeyCode::Delete => {
+            value.replace_range(*cursor..next, "");
+        }
+        KeyCode::Char(c) if !c.is_control() => {
+            value.insert(*cursor, c);
+            *cursor += c.len_utf8();
+        }
+        _ => {}
+    }
+}
+
 pub enum Popup {
     Actions(Vec<Action>, usize),
     Search(Form),
+    BranchFilter { previous: String, cursor: usize },
+    BranchAction(BranchDialog),
 }
 
 pub struct App {
@@ -255,6 +285,9 @@ pub struct App {
     pub focus: Focus,
     pub popup: Option<Popup>,
     pub status: Option<Status>,
+    pub branches: BranchList,
+    pub pending_branch: Option<BranchDialog>,
+    branches_task: Task,
     pub index: usize,
     pub graph: History,
     pub results: Option<History>,
@@ -288,6 +321,9 @@ impl App {
             focus: Focus::List,
             popup: None,
             status: None,
+            branches: BranchList::default(),
+            branches_task: Task::default(),
+            pending_branch: None,
             index: 0,
             results: None,
             all: false,
@@ -395,7 +431,7 @@ impl App {
                 .current_file()
                 .cloned()
                 .zip(self.range().map(Source::Commit)),
-            View::History => None,
+            View::History | View::Branches => None,
         };
         if let Some((file, source)) = selection {
             let term = self
@@ -418,6 +454,10 @@ impl App {
 
     pub fn update(&mut self, msg: Msg) {
         match msg {
+            Msg::Branches(id, result) if id == self.branches_task.id => match result {
+                Ok(data) => self.branches.replace(data),
+                Err(e) => self.branches.error = Some(e),
+            },
             Msg::Status(id, result) if id == self.status_task.id => match result {
                 Ok(status) => {
                     let pos = self.working().and_then(|(side, file)| {
@@ -460,12 +500,12 @@ impl App {
                         .iter()
                         .position(|r| r.commit.is_some())
                         .unwrap_or(0);
-                    if active && self.view != View::Changes {
+                    if active && self.view.is_history() {
                         self.read_detail();
                     }
                 }
             }
-            Msg::Detail(id, result) if id == self.detail_task.id && self.view != View::Changes => {
+            Msg::Detail(id, result) if id == self.detail_task.id && self.view.is_history() => {
                 match result {
                     Ok(d) if self.history().selected().is_some_and(|c| c.id == d.id) => {
                         self.detail = Some(d);
@@ -486,7 +526,9 @@ impl App {
                     Err(e) => self.preview_error = Some(e),
                 }
             }
-            Msg::Patch(id, result) if id == self.patch_task.id && self.view != View::History => {
+            Msg::Patch(id, result)
+                if id == self.patch_task.id && matches!(self.view, View::Changes | View::Files) =>
+            {
                 match result {
                     Ok(patch) => {
                         if self.patch.is_none() {
@@ -509,11 +551,83 @@ impl App {
             View::Changes => self.read_patch(false),
             View::History => self.read_detail(),
             View::Files => self.read_files(),
+            View::Branches => {
+                self.read_branches();
+                self.read_status();
+            }
         }
+    }
+    fn read_branches(&mut self) {
+        self.branches_task
+            .start(&self.repo, &self.tx, |r, j| r.branches(j), Msg::Branches);
+    }
+    fn refresh(&mut self) {
+        let query = self.history().search.clone();
+        self.graph = self.new_history(None);
+        self.results = query.map(|q| self.new_history(Some(q)));
+        self.read_status();
+        if self.view.is_history() {
+            self.show(View::History);
+        }
+        if self.view == View::Branches {
+            self.read_branches();
+        }
+    }
+    pub fn finish_branch(&mut self, mut dialog: BranchDialog, result: Result<Option<BranchKey>>) {
+        match result {
+            Ok(target) => {
+                self.branches.notice = Some(match &dialog.operation {
+                    BranchOp::Fetch(remote) => format!(
+                        "Fetched from {}",
+                        remote.as_deref().unwrap_or("all configured remotes")
+                    ),
+                    BranchOp::Publish { remote, name, .. } => format!("Published {remote}/{name}"),
+                    BranchOp::Create { name, .. } => format!("Created {name}"),
+                    BranchOp::Checkout { local, .. } => {
+                        format!("Checked out {}", local.to_string_lossy())
+                    }
+                    BranchOp::Remove(b) => format!("Deleted {}", b.display()),
+                });
+                if target.is_some() {
+                    self.branches.filter.clear();
+                }
+                self.branches.select_after = target;
+            }
+            Err(e) => {
+                dialog.error = Some(format!("{e:#}"));
+                self.popup = Some(Popup::BranchAction(dialog));
+            }
+        }
+        self.refresh();
     }
     pub fn actions(&self) -> Vec<Action> {
         let mut actions = Vec::new();
-        if self.view != View::Changes {
+        if self.view == View::Branches {
+            let selected = self.branches.branch();
+            let can_switch = selected.is_some_and(|b| !b.current);
+            if can_switch {
+                actions.push(Action::CheckoutBranch);
+            }
+            actions.push(Action::CreateBranch);
+            if can_switch {
+                actions.push(Action::DeleteBranch);
+            }
+            actions.push(Action::FindBranch);
+            if let Some(data) = &self.branches.data
+                && !data.remotes.is_empty()
+            {
+                actions.push(Action::FetchBranches);
+                let selected_remote = selected.and_then(|b| b.remote.as_ref());
+                actions.extend(
+                    data.remotes
+                        .iter()
+                        .filter(|r| selected_remote.is_none_or(|selected| selected == *r))
+                        .cloned()
+                        .map(Action::PublishBranch),
+                );
+            }
+        }
+        if self.view.is_history() {
             actions.push(Action::Search);
             if self.results.is_some() {
                 actions.push(Action::ClearSearch);
@@ -529,14 +643,54 @@ impl App {
                 actions.extend((0..d.parents.len()).map(Action::Parent));
             }
         }
-        if self.view != View::History && self.patch.as_ref().is_some_and(|p| p.truncated) {
+        if matches!(self.view, View::Changes | View::Files)
+            && self.patch.as_ref().is_some_and(|p| p.truncated)
+        {
             actions.push(Action::More);
         }
         actions.extend([Action::Refresh, Action::Quit]);
         actions
     }
+    fn branch_dialog(&mut self, operation: BranchOp) {
+        self.popup = Some(Popup::BranchAction(BranchDialog::new(operation)));
+    }
     fn act(&mut self, action: Action) {
         match action {
+            Action::PublishBranch(remote) => {
+                let op = BranchOp::Publish {
+                    base: self.branches.branch().cloned(),
+                    remote,
+                    name: String::new(),
+                };
+                self.branch_dialog(op);
+            }
+            Action::FindBranch => {
+                self.popup = Some(Popup::BranchFilter {
+                    previous: self.branches.filter.clone(),
+                    cursor: self.branches.filter.len(),
+                });
+            }
+            Action::CreateBranch => {
+                let base = self.branches.branch().cloned();
+                self.branch_dialog(BranchOp::Create {
+                    unborn: base.is_none() && self.status.as_ref().is_some_and(|s| s.unborn),
+                    base,
+                    name: String::new(),
+                });
+            }
+            Action::CheckoutBranch => {
+                if let Some(b) = self.branches.branch() {
+                    self.branch_dialog(self.branches.checkout(b.clone()));
+                }
+            }
+            Action::DeleteBranch => {
+                if let Some(b) = self.branches.branch() {
+                    self.branch_dialog(BranchOp::Remove(b.clone()));
+                }
+            }
+            Action::FetchBranches => self.branch_dialog(BranchOp::Fetch(
+                self.branches.branch().and_then(|b| b.remote.clone()),
+            )),
             Action::Search => {
                 self.popup = Some(Popup::Search(Form {
                     changes: true,
@@ -566,15 +720,7 @@ impl App {
                 self.limit = self.limit.saturating_mul(2);
                 self.read_patch(true);
             }
-            Action::Refresh => {
-                let query = self.history().search.clone();
-                self.graph = self.new_history(None);
-                self.results = query.map(|q| self.new_history(Some(q)));
-                self.read_status();
-                if self.view != View::Changes {
-                    self.show(View::History);
-                }
-            }
+            Action::Refresh => self.refresh(),
             Action::Quit => self.quit = true,
         }
     }
@@ -583,6 +729,10 @@ impl App {
             (Focus::Preview, _) => self.focus = Focus::List,
             (Focus::List, View::Files) => self.show(View::History),
             (Focus::List, View::History) if self.results.is_some() => self.act(Action::ClearSearch),
+            (Focus::List, View::Branches) if !self.branches.filter.is_empty() => {
+                self.branches.filter.clear();
+                self.branches.rebuild();
+            }
             (Focus::List, _) => {}
         }
     }
@@ -591,13 +741,16 @@ impl App {
             View::Changes => self.working().is_some(),
             View::History => self.history().selected().is_some(),
             View::Files => self.current_file().is_some(),
+            View::Branches => self.branches.branch().is_some(),
         }
     }
     fn open(&mut self) {
         if !self.has_selection() {
             return;
         }
-        if self.view == View::History {
+        if self.view == View::Branches {
+            self.popup = Some(Popup::Actions(self.actions(), 0));
+        } else if self.view == View::History {
             self.show(View::Files);
             if self
                 .history()
@@ -622,6 +775,7 @@ impl App {
             return;
         }
         match self.view {
+            View::Branches => self.branches.move_by(delta),
             View::History => {
                 let index = self.history().index;
                 self.history_mut().select(delta);
@@ -670,6 +824,34 @@ impl App {
                         self.popup = Some(Popup::Actions(actions, new));
                     }
                 },
+                Popup::BranchFilter {
+                    previous,
+                    mut cursor,
+                } => match key.code {
+                    Esc => {
+                        self.branches.filter = previous;
+                        self.branches.rebuild();
+                    }
+                    Enter => {}
+                    code => {
+                        edit_text(&mut self.branches.filter, &mut cursor, code);
+                        self.branches.rebuild();
+                        self.popup = Some(Popup::BranchFilter { previous, cursor });
+                    }
+                },
+                Popup::BranchAction(mut dialog) => match key.code {
+                    Esc => {}
+                    Enter => {
+                        dialog.apply_input();
+                        self.pending_branch = Some(dialog);
+                    }
+                    code => {
+                        if let Some(value) = &mut dialog.input {
+                            edit_text(value, &mut dialog.cursor, code);
+                        }
+                        self.popup = Some(Popup::BranchAction(dialog));
+                    }
+                },
                 Popup::Search(mut form) => match key.code {
                     Esc => {}
                     Enter if form.row != 0 => {
@@ -689,13 +871,19 @@ impl App {
             return;
         }
         match key.code {
-            Tab | BackTab => self.show(if self.view == View::Changes {
-                View::History
-            } else {
-                View::Changes
-            }),
+            Tab | BackTab => {
+                let tabs = [View::Changes, View::History, View::Branches];
+                let step = if key.code == BackTab {
+                    tabs.len() - 1
+                } else {
+                    1
+                };
+                self.show(tabs[(self.view.tab() + step) % tabs.len()]);
+            }
+            Char('n') if self.view == View::Branches => self.act(Action::CreateBranch),
+            Char('s' | '/') if self.view == View::Branches => self.act(Action::FindBranch),
             F(1) => self.popup = Some(Popup::Actions(self.actions(), 0)),
-            Char('s' | '/') if self.view != View::Changes => self.act(Action::Search),
+            Char('s' | '/') if self.view.is_history() => self.act(Action::Search),
             Char('q') => self.quit = true,
             Esc => self.back(),
             Left | Right
@@ -706,7 +894,9 @@ impl App {
                     .saturating_add_signed(if key.code == Right { 8 } else { -8 });
             }
             Left if panes_side_by_side => self.focus = Focus::List,
-            Right if panes_side_by_side && self.has_selection() => self.focus = Focus::Preview,
+            Right if panes_side_by_side && self.view != View::Branches && self.has_selection() => {
+                self.focus = Focus::Preview
+            }
             Enter => self.open(),
             Up => self.move_by(-1),
             Down => self.move_by(1),

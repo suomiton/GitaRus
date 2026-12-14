@@ -9,12 +9,12 @@ use std::process::Command;
 pub struct Repo(pub PathBuf);
 
 #[cfg(unix)]
-fn path(bytes: &[u8]) -> PathBuf {
+pub(crate) fn path(bytes: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
     OsString::from_vec(bytes.to_vec()).into()
 }
 #[cfg(not(unix))]
-fn path(bytes: &[u8]) -> PathBuf {
+pub(crate) fn path(bytes: &[u8]) -> PathBuf {
     OsString::from(String::from_utf8_lossy(bytes).into_owned()).into()
 }
 
@@ -64,10 +64,15 @@ pub enum Side {
 #[derive(Default)]
 pub struct Status {
     pub branch: String,
+    pub remote: Option<String>,
+    pub tracking: Option<String>,
+    pub divergence: Option<String>,
+    pub unborn: bool,
     pub files: Vec<(Side, File)>,
 }
 
-fn parse_status(bytes: &[u8]) -> Result<Status> {
+fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
+    let mut remote_key = None;
     let mut records = bytes.split(|&b| b == 0).filter(|r| !r.is_empty());
     let mut result = Status::default();
     let mut oid = String::new();
@@ -76,9 +81,24 @@ fn parse_status(bytes: &[u8]) -> Result<Status> {
     while let Some(record) = records.next() {
         if let Some(name) = record.strip_prefix(b"# branch.head ") {
             result.branch = label(&string(name));
+            if name != b"(detached)" {
+                let mut key = OsString::from("branch.");
+                key.push(path(name));
+                key.push(".remote");
+                remote_key = Some(key);
+            }
+            continue;
+        }
+        if let Some(upstream) = record.strip_prefix(b"# branch.upstream ") {
+            result.tracking = Some(label(&string(upstream)));
+            continue;
+        }
+        if let Some(counts) = record.strip_prefix(b"# branch.ab ") {
+            result.divergence = Some(string(counts));
             continue;
         }
         if let Some(hash) = record.strip_prefix(b"# branch.oid ") {
+            result.unborn = hash == b"(initial)";
             oid = string(hash);
             continue;
         }
@@ -148,7 +168,7 @@ fn parse_status(bytes: &[u8]) -> Result<Status> {
     if result.branch == "(detached)" {
         result.branch = format!("detached {}", oid.chars().take(10).collect::<String>());
     }
-    Ok(result)
+    Ok((result, remote_key))
 }
 
 #[derive(Default, Clone, Debug)]
@@ -226,7 +246,7 @@ impl Repo {
         Ok(Self(path(root)))
     }
 
-    fn cmd(&self, args: &[&str]) -> Command {
+    pub(crate) fn cmd(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new("git");
         cmd.current_dir(&self.0)
             .args([
@@ -247,13 +267,23 @@ impl Repo {
     }
 
     pub fn status(&self, job: &Job) -> Result<Status> {
-        parse_status(&job.bytes(self.cmd(&[
+        let (mut status, remote_key) = parse_status(&job.bytes(self.cmd(&[
             "status",
             "--porcelain=v2",
             "--branch",
             "-z",
             "-uall",
-        ]))?)
+        ]))?)?;
+        if let Some(key) = remote_key {
+            let mut cmd = self.cmd(&["config", "--default", "", "--get"]);
+            cmd.arg(key);
+            let name = job.bytes(cmd)?;
+            let name = name.strip_suffix(b"\n").unwrap_or(&name);
+            if !name.is_empty() && name != b"." {
+                status.remote = Some(label(&string(name)));
+            }
+        }
+        Ok(status)
     }
 
     pub fn history(

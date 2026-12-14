@@ -1,4 +1,5 @@
 use crate::app::{App, Focus, Form, Popup, View};
+use crate::branch_list::{BranchDialog, BranchRow};
 use crate::git::{File, Side, label};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
@@ -60,19 +61,38 @@ pub fn draw(f: &mut Frame, app: &App) {
         .file_name()
         .unwrap_or(app.repo.0.as_os_str())
         .to_string_lossy();
-    let branch = app.status.as_ref().map_or("…", |s| s.branch.as_str());
+    let status = app.status.as_ref();
+    let branch = status.map_or("…", |s| s.branch.as_str());
+    let remote = status.map_or("…", |s| s.remote.as_deref().unwrap_or("none"));
+    let identity_width = if header.width >= 70 {
+        (header.width / 3).min(36)
+    } else {
+        0
+    };
+    let [identity, branch_area, remote_area] = Layout::horizontal([
+        Constraint::Length(identity_width),
+        Constraint::Fill(1),
+        Constraint::Fill(1),
+    ])
+    .areas(header);
     f.render_widget(
         Paragraph::new(Line::from(vec![
             text(" GitaRus  ", TEAL).bold(),
             text(label(&name), FG),
-            text("  ·  ", BORDER),
-            text(branch, GOLD),
         ])),
-        header,
+        identity,
+    );
+    f.render_widget(
+        Paragraph::new(Line::from(vec![text(" Branch ", DIM), text(branch, GOLD)])),
+        branch_area,
+    );
+    f.render_widget(
+        Paragraph::new(Line::from(vec![text(" Remote ", DIM), text(remote, TEAL)])),
+        remote_area,
     );
     let mut tabs = vec![text(" ", FG)];
-    let current = usize::from(app.view != View::Changes);
-    for (i, title) in ["Changes", "History"].into_iter().enumerate() {
+    let current = app.view.tab();
+    for (i, title) in ["Changes", "History", "Branches"].into_iter().enumerate() {
         let span = text(format!(" {title} "), if i == current { TEAL } else { DIM });
         tabs.push(if i == current {
             span.bold().underlined()
@@ -83,7 +103,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     f.render_widget(Paragraph::new(Line::from(tabs)), bar);
 
-    if !panes_side_by_side(body.width) {
+    if app.view == View::Branches {
+        branch_list(f, body, app);
+    } else if !panes_side_by_side(body.width) {
         if app.focus == Focus::Preview {
             preview(f, body, app);
         } else {
@@ -104,6 +126,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         }
         (Focus::List, View::History) => "Enter files   ↑↓ commits",
         (Focus::List, View::Files) => "Enter patch   ↑↓ files   Esc history",
+        (Focus::List, View::Branches) => "n create   Enter actions",
         (Focus::List, View::Changes) => "Enter patch   ↑↓ files",
     };
     let search_hint = if app.view == View::Changes {
@@ -114,23 +137,127 @@ pub fn draw(f: &mut Frame, app: &App) {
     let footer_text = match &app.popup {
         Some(Popup::Actions(..)) => " ↑↓ select   Enter apply   F1 / Esc close".to_owned(),
         Some(Popup::Search(_)) => " Tab next field   Enter search   Esc close".to_owned(),
+        Some(Popup::BranchFilter { .. }) => " Type to filter   Enter apply   Esc cancel".to_owned(),
+        Some(Popup::BranchAction(_)) => " Enter confirm   Esc cancel".to_owned(),
         None => format!(" Tab views   F1 actions{search_hint}   {hints}"),
     };
     f.render_widget(Paragraph::new(footer_text).fg(DIM), footer);
     match &app.popup {
         Some(Popup::Actions(actions, i)) => {
-            let outer = centered(area, 44, actions.len() as u16 + 2);
+            let outer = centered(body, 56, actions.len() as u16 + 2);
             f.render_widget(Clear, outer);
-            let inner = content(f, outer, "Actions", true);
+            let title = if app.view == View::Branches {
+                app.branches.branch().map_or_else(
+                    || "Branch actions".into(),
+                    |b| format!("Actions · {}", b.display()),
+                )
+            } else {
+                "Actions".into()
+            };
+            let inner = content(f, outer, &title, true);
             draw_rows(f, inner, actions.len(), *i, true, |n| {
                 Line::from(actions[n].title(app))
             });
         }
-        Some(Popup::Search(form)) => search(f, area, form),
+        Some(Popup::Search(form)) => search(f, body, form),
+        Some(Popup::BranchAction(dialog)) => branch_dialog(f, body, dialog),
+        Some(Popup::BranchFilter { .. }) => {}
         None => {}
     }
 }
 
+fn branch_list(f: &mut Frame, area: Rect, app: &App) {
+    let list = &app.branches;
+    let inner = content(f, area, "Branches", true);
+    if let Some(e) = &list.error {
+        return note(f, inner, e, RED);
+    }
+    let editing = matches!(app.popup, Some(Popup::BranchFilter { .. }));
+    let [filter, rows, status] = Layout::vertical([
+        Constraint::Length(u16::from(editing || !list.filter.is_empty())),
+        Constraint::Fill(1),
+        Constraint::Length(u16::from(list.notice.is_some())),
+    ])
+    .areas(inner);
+    if let Some(Popup::BranchFilter { cursor, .. }) = &app.popup {
+        let (left, right) = list.filter.split_at(*cursor);
+        note(f, filter, &format!("Search  {left}▏{right}"), BLUE);
+    } else if !list.filter.is_empty() {
+        note(f, filter, &format!("Filter  {}", list.filter), BLUE);
+    }
+    if let Some(msg) = &list.notice {
+        note(f, status, msg, TEAL);
+    }
+    let Some(data) = &list.data else {
+        return note(f, rows, "Reading branches…", DIM);
+    };
+    if list.rows.is_empty() {
+        return note(f, rows, "No matching branches", DIM);
+    }
+    draw_rows(
+        f,
+        rows,
+        list.rows.len(),
+        if list.branch().is_some() {
+            list.selected
+        } else {
+            list.rows.len()
+        },
+        true,
+        |i| match &list.rows[i] {
+            BranchRow::Heading(title, count) => {
+                Line::from(text(format!("{title}  {count}"), TEAL).bold())
+            }
+            BranchRow::Branch(index) => {
+                let b = &data.items[*index];
+                let mut line = vec![
+                    text(if b.current { "* " } else { "  " }, GREEN),
+                    text(b.display(), if b.current { GREEN } else { FG }),
+                ];
+                if b.current
+                    && let Some(s) = &app.status
+                    && let Some(track) = &s.tracking
+                {
+                    line.push(text(
+                        format!("  → {track}  {}", s.divergence.as_deref().unwrap_or("")),
+                        BLUE,
+                    ));
+                } else if !b.upstream.is_empty() {
+                    let upstream = b.upstream.to_string_lossy();
+                    line.push(text(
+                        format!(
+                            "  → {}",
+                            upstream.strip_prefix("refs/remotes/").unwrap_or(&upstream)
+                        ),
+                        BLUE,
+                    ));
+                }
+                line.push(text(format!("  {}  {}", &b.oid[..8], b.subject), DIM));
+                Line::from(line)
+            }
+        },
+    );
+}
+
+fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
+    let outer = centered(area, 76, if dialog.error.is_some() { 12 } else { 7 });
+    f.render_widget(Clear, outer);
+    let inner = content(f, outer, dialog.operation.title(), true);
+    let [desc, field, error] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(2),
+        Constraint::Fill(1),
+    ])
+    .areas(inner);
+    note(f, desc, &dialog.operation.description(), FG);
+    if let Some(value) = &dialog.input {
+        let (left, right) = value.split_at(dialog.cursor);
+        note(f, field, &format!("Branch name  {left}▏{right}"), BLUE);
+    }
+    if let Some(msg) = &dialog.error {
+        note(f, error, msg, RED);
+    }
+}
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let (w, h) = (width.min(area.width), height.min(area.height));
     Rect::new(
@@ -189,6 +316,7 @@ fn file_line(file: &File) -> Line<'static> {
 fn listing(f: &mut Frame, area: Rect, app: &App) {
     let focused = app.focus == Focus::List;
     match app.view {
+        View::Branches => branch_list(f, area, app),
         View::Changes => {
             let inner = content(f, area, "Changes", focused);
             if let Some(e) = &app.status_error {

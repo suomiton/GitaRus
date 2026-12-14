@@ -423,3 +423,298 @@ fn conflicting_path_has_one_review_entry() {
             .any(|s| s.contains("<<<<<<<"))
     );
 }
+
+fn branch_action(app: &mut App, choose: fn(&crate::app::Action) -> bool) {
+    use KeyCode::*;
+    key(app, F(1));
+    let index = app
+        .actions()
+        .iter()
+        .position(choose)
+        .expect("missing branch action");
+    for _ in 0..index {
+        key(app, Down);
+    }
+    key(app, Enter);
+}
+fn apply_branch(app: &mut App) {
+    key(app, KeyCode::Enter);
+    let dialog = app.pending_branch.take().expect("expected an operation");
+    let outcome = dialog.operation.run(&app.repo);
+    app.finish_branch(dialog, outcome);
+}
+fn type_in(app: &mut App, input: &str) {
+    for ch in input.chars() {
+        key(app, KeyCode::Char(ch));
+    }
+}
+
+#[test]
+fn branch_tab_create_checkout_delete_and_header() {
+    use crate::app::Action;
+    use KeyCode::*;
+    let f = Fixture::new();
+    f.write("file", "base\n");
+    f.commit_all("base");
+    let (mut app, rx) = f.app();
+    key(&mut app, BackTab);
+    until(&mut app, &rx, |a| {
+        a.branches.data.is_some() && a.status.is_some()
+    });
+    assert!(app.view == View::Branches);
+    let rendered = screen(&app, 120);
+    assert!(rendered.contains("Local branches  1") && rendered.contains("* main"));
+    assert!(rendered.lines().next().unwrap().contains("Remote none"));
+    key(&mut app, Char('n'));
+    type_in(&mut app, "topic/ui");
+    apply_branch(&mut app);
+    until(&mut app, &rx, |a| {
+        a.branches
+            .branch()
+            .is_some_and(|b| b.display() == "topic/ui")
+    });
+    assert_eq!(f.git(&["branch", "--show-current"]), "main");
+    key(&mut app, Enter);
+    key(&mut app, Enter);
+    apply_branch(&mut app);
+    until(&mut app, &rx, |a| {
+        a.status.as_ref().is_some_and(|s| s.branch == "topic/ui")
+            && a.branches.branch().is_some_and(|b| b.current)
+    });
+    assert!(
+        screen(&app, 48)
+            .lines()
+            .next()
+            .unwrap()
+            .contains("Branch topic/ui")
+    );
+    assert!(
+        !app.actions()
+            .iter()
+            .any(|a| matches!(a, Action::DeleteBranch))
+    );
+    key(&mut app, Char('s'));
+    type_in(&mut app, "MAIN");
+    key(&mut app, Enter);
+    assert_eq!(app.branches.branch().unwrap().display(), "main");
+    branch_action(&mut app, |a| matches!(a, Action::CheckoutBranch));
+    apply_branch(&mut app);
+    until(&mut app, &rx, |a| {
+        a.branches
+            .branch()
+            .is_some_and(|b| b.display() == "main" && b.current)
+    });
+    key(&mut app, Down);
+    branch_action(&mut app, |a| matches!(a, Action::DeleteBranch));
+    key(&mut app, Esc);
+    assert!(
+        f.git(&["branch", "--list", "topic/ui"])
+            .contains("topic/ui")
+    );
+    branch_action(&mut app, |a| matches!(a, Action::DeleteBranch));
+    apply_branch(&mut app);
+    until(&mut app, &rx, |a| {
+        a.branches.data.as_ref().is_some_and(|d| d.items.len() == 1)
+    });
+    key(&mut app, Tab);
+    assert!(app.view == View::Changes);
+}
+#[test]
+fn branches_grouped_by_remote_checkout_tracking_and_leased_delete() {
+    use crate::branches::BranchOp;
+    use KeyCode::*;
+    let f = Fixture::new();
+    f.write("file", "base\n");
+    let old = f.commit_all("base");
+    let storage = tempdir().unwrap();
+    for remote in ["origin", "upstream"] {
+        let path = storage.path().join(remote);
+        f.git(&["init", "--bare", "-q", path.to_str().unwrap()]);
+        f.git(&["remote", "add", remote, path.to_str().unwrap()]);
+        f.git(&["push", remote, "HEAD:refs/heads/topic/nested"]);
+    }
+    f.git(&[
+        "config",
+        "remote.upstream.fetch",
+        "+refs/heads/*:refs/remotes/team/*",
+    ]);
+    BranchOp::Fetch(Some("upstream".into()))
+        .run(&Repo::discover(f.root()).unwrap())
+        .unwrap();
+    f.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/topic/nested",
+    ]);
+    let (mut app, rx) = f.app();
+    key(&mut app, BackTab);
+    until(&mut app, &rx, |a| a.branches.data.is_some());
+    let data = app.branches.data.as_ref().unwrap();
+    assert_eq!(
+        data.items.iter().map(|b| b.display()).collect::<Vec<_>>(),
+        ["main", "origin/topic/nested", "upstream/topic/nested"]
+    );
+    let upstream = data.items[2].clone();
+    let origin = data.items[1].clone();
+    key(&mut app, Char('s'));
+    type_in(&mut app, "UPSTREAM/topic");
+    key(&mut app, Enter);
+    assert_eq!(app.branches.branch().unwrap().display(), upstream.display());
+    key(&mut app, Enter);
+    key(&mut app, Enter);
+    assert!(screen(&app, 95).contains("Track upstream/topic/nested"));
+    apply_branch(&mut app);
+    until(&mut app, &rx, |a| {
+        a.status
+            .as_ref()
+            .is_some_and(|s| s.remote.as_deref() == Some("upstream"))
+    });
+    assert_eq!(
+        f.git(&["rev-parse", "--symbolic-full-name", "@{upstream}"]),
+        "refs/remotes/team/topic/nested"
+    );
+    key(&mut app, Tab);
+    key(&mut app, Tab);
+    let rendered = screen(&app, 120);
+    assert!(
+        app.view == View::History && rendered.lines().next().unwrap().contains("Remote upstream")
+    );
+
+    let repo = &app.repo;
+    assert!(
+        BranchOp::Checkout {
+            branch: origin.clone(),
+            local: "topic/nested".into()
+        }
+        .run(repo)
+        .is_err()
+    );
+    assert_eq!(f.git(&["branch", "--show-current"]), "topic/nested");
+    let checkout = BranchOp::Checkout {
+        branch: origin.clone(),
+        local: "my-topic".into(),
+    };
+    checkout.run(repo).unwrap();
+    checkout.run(repo).unwrap();
+    assert_eq!(f.git(&["branch", "--show-current"]), "my-topic");
+    f.write("file", "advanced\n");
+    let new = f.commit_all("advanced");
+    // Advance the server after selecting the original tip in the branch list.
+    f.git(&["push", "origin", "HEAD:refs/heads/topic/nested"]);
+    assert_ne!(old, new);
+    assert!(BranchOp::Remove(origin).run(repo).is_err());
+    assert!(
+        f.git(&["ls-remote", "--heads", "origin", "topic/nested"])
+            .contains(&new)
+    );
+    BranchOp::Remove(upstream).run(repo).unwrap();
+    assert!(
+        f.git(&["ls-remote", "--heads", "upstream", "topic/nested"])
+            .is_empty()
+    );
+    assert!(
+        f.git(&["ls-remote", "--heads", "origin", "topic/nested"])
+            .contains(&new)
+    );
+}
+
+#[test]
+fn branch_creation_before_first_commit_preserves_the_index() {
+    use KeyCode::*;
+    let f = Fixture::new();
+    f.write("already staged", "keep this\n");
+    f.git(&["add", "--", "already staged"]);
+    let (mut app, rx) = f.app();
+    key(&mut app, BackTab);
+    until(&mut app, &rx, |a| {
+        a.branches.data.is_some() && a.status.as_ref().is_some_and(|s| s.unborn)
+    });
+    key(&mut app, Char('n'));
+    type_in(&mut app, "first");
+    assert!(screen(&app, 100).contains("Create and check out first branch"));
+    apply_branch(&mut app);
+    until(&mut app, &rx, |a| {
+        a.status.as_ref().is_some_and(|s| s.branch == "first")
+    });
+    assert_eq!(f.git(&["show", ":already staged"]), "keep this");
+}
+
+#[test]
+fn declined_branch_operations_leave_worktree_and_refs_intact() {
+    use crate::branches::BranchOp;
+    let f = Fixture::new();
+    f.write("shared", "base\n");
+    f.commit_all("Base");
+    f.git(&["switch", "-qc", "feature"]);
+    f.write("shared", "feature\n");
+    f.commit_all("Feature");
+    f.git(&["switch", "-q", "main"]);
+    f.write("shared", "uncommitted\n");
+    let repo = Repo::discover(f.root()).unwrap();
+    let feature = repo
+        .branches(&Job::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|b| b.display() == "feature")
+        .unwrap();
+    let error = BranchOp::Checkout {
+        branch: feature.clone(),
+        local: "feature".into(),
+    }
+    .run(&repo)
+    .unwrap_err();
+    assert!(error.to_string().contains("shared"));
+    assert_eq!(
+        fs::read_to_string(f.root().join("shared")).unwrap(),
+        "uncommitted\n"
+    );
+    assert!(BranchOp::Remove(feature.clone()).run(&repo).is_err());
+    assert_eq!(f.git(&["rev-parse", "refs/heads/feature"]), feature.oid);
+    assert_eq!(f.git(&["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn create_remote_branch_from_selection_without_overwriting_an_existing_tip() {
+    use crate::app::Action;
+    use crate::branches::BranchOp;
+    let f = Fixture::new();
+    f.write("file", "base\n");
+    let old = f.commit_all("Base");
+    let storage = tempdir().unwrap();
+    f.git(&["init", "--bare", "-q", storage.path().to_str().unwrap()]);
+    f.git(&[
+        "remote",
+        "add",
+        "upstream",
+        storage.path().to_str().unwrap(),
+    ]);
+    let (mut app, rx) = f.app();
+    key(&mut app, KeyCode::BackTab);
+    until(&mut app, &rx, |a| a.branches.data.is_some());
+    branch_action(
+        &mut app,
+        |a| matches!(a,Action::PublishBranch(r) if r=="upstream"),
+    );
+    assert!(screen(&app, 100).contains("Create on upstream from main"));
+    type_in(&mut app, "release/test");
+    apply_branch(&mut app);
+    until(&mut app, &rx, |a| {
+        a.branches
+            .branch()
+            .is_some_and(|b| b.display() == "upstream/release/test")
+    });
+    assert_eq!(f.git(&["branch", "--show-current"]), "main");
+    f.write("file", "new\n");
+    f.commit_all("Advance local branch");
+    let op = BranchOp::Publish {
+        base: None,
+        remote: "upstream".into(),
+        name: "release/test".into(),
+    };
+    assert!(op.run(&app.repo).is_err());
+    assert!(
+        f.git(&["ls-remote", "--heads", "upstream", "release/test"])
+            .starts_with(&old)
+    );
+}

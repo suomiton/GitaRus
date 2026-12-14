@@ -1,0 +1,369 @@
+use crate::git::{Repo, label, path};
+use crate::process::Job;
+use anyhow::{Context, Result, bail, ensure};
+use std::ffi::{OsStr, OsString};
+use std::io::{self, IsTerminal, Read, Write};
+use std::process::{Command, Stdio};
+
+#[derive(Clone, Debug)]
+pub struct Branch {
+    pub reference: OsString,
+    pub name: OsString,
+    pub remote: Option<String>,
+    pub oid: String,
+    pub current: bool,
+    pub upstream: OsString,
+    pub subject: String,
+}
+
+impl Branch {
+    pub fn display(&self) -> String {
+        let name = label(&self.name.to_string_lossy());
+        match &self.remote {
+            Some(remote) => format!("{remote}/{name}"),
+            None => name,
+        }
+    }
+}
+
+pub type BranchKey = (Option<String>, OsString);
+
+#[derive(Default)]
+pub struct Branches {
+    pub remotes: Vec<String>,
+    pub items: Vec<Branch>,
+}
+
+// Invert the configured fetch mapping so the displayed remote and the branch
+// being checked out or deleted also agree for nonstandard tracking namespaces.
+struct FetchSpec {
+    remote: String,
+    source: String,
+    destination: String,
+}
+
+impl FetchSpec {
+    fn branch_name(&self, reference: &[u8]) -> Option<OsString> {
+        let source = self.source.strip_prefix("refs/heads/")?;
+        if let Some((before, after)) = self.destination.split_once('*') {
+            let matched = reference
+                .strip_prefix(before.as_bytes())?
+                .strip_suffix(after.as_bytes())?;
+            let (left, right) = source.split_once('*')?;
+            Some(path(&[left.as_bytes(), matched, right.as_bytes()].concat()).into_os_string())
+        } else {
+            (self.destination.as_bytes() == reference).then(|| OsString::from(source))
+        }
+    }
+}
+
+impl Repo {
+    pub fn branches(&self, job: &Job) -> Result<Branches> {
+        let mut remotes = String::from_utf8(job.bytes(self.cmd(&["remote"]))?)?
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        remotes.sort();
+        let mut specs = Vec::new();
+        let config = self.cmd(&["config", "--null", "--get-regexp", r"^remote\..*\.fetch$"]);
+        let config = job.read(config, &[0, 1], |mut reader| {
+            let mut out = String::new();
+            reader.read_to_string(&mut out)?;
+            Ok((out, false))
+        })?;
+        let mut prefixes = vec!["refs/heads".to_owned()];
+        for record in config.split_terminator('\0') {
+            let Some((key, value)) = record.split_once('\n') else {
+                continue;
+            };
+            let Some((src, dst)) = value.trim_start_matches('+').split_once(':') else {
+                continue;
+            };
+            if !src.starts_with("refs/heads/") || !dst.starts_with("refs/") {
+                continue;
+            }
+            let fixed = dst.split('*').next().unwrap();
+            let prefix = if fixed == dst {
+                fixed
+            } else {
+                fixed.rsplit_once('/').map_or("refs", |(p, _)| p)
+            };
+            prefixes.push(prefix.to_owned());
+            specs.push(FetchSpec {
+                remote: key["remote.".len()..key.len() - ".fetch".len()].into(),
+                source: src.into(),
+                destination: dst.into(),
+            });
+        }
+        prefixes.sort();
+        prefixes.dedup();
+        let mut cmd = self.cmd(&[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname)%00%(symref)%00%(objectname)%00%(HEAD)%00%(upstream)%00%(subject)",
+        ]);
+        cmd.args(prefixes);
+        let mut items = Vec::new();
+        for row in job
+            .bytes(cmd)?
+            .split(|&b| b == b'\n')
+            .filter(|r| !r.is_empty())
+        {
+            let fields: Vec<_> = row.splitn(6, |&b| b == 0).collect();
+            ensure!(fields.len() == 6, "Incomplete Git branch record");
+            if !fields[1].is_empty() {
+                continue;
+            } // e.g. origin/HEAD
+            let reference = fields[0];
+            let entry = |name, remote| Branch {
+                name,
+                remote,
+                reference: path(reference).into_os_string(),
+                oid: String::from_utf8_lossy(fields[2]).into_owned(),
+                current: fields[3] == b"*",
+                upstream: path(fields[4]).into_os_string(),
+                subject: label(&String::from_utf8_lossy(fields[5])),
+            };
+            if let Some(name) = reference.strip_prefix(b"refs/heads/") {
+                items.push(entry(path(name).into_os_string(), None));
+            } else {
+                for spec in &specs {
+                    if let Some(name) = spec.branch_name(reference) {
+                        items.push(entry(name, Some(spec.remote.clone())));
+                    }
+                }
+            }
+        }
+        items.sort_by(|a, b| (&a.remote, &a.name).cmp(&(&b.remote, &b.name)));
+        items.dedup_by(|a, b| {
+            a.reference == b.reference && a.remote == b.remote && a.name == b.name
+        });
+        Ok(Branches { remotes, items })
+    }
+}
+
+#[derive(Clone)]
+pub enum BranchOp {
+    Fetch(Option<String>),
+    Publish {
+        base: Option<Branch>,
+        remote: String,
+        name: String,
+    },
+    Create {
+        base: Option<Branch>,
+        name: String,
+        unborn: bool,
+    },
+    Checkout {
+        branch: Branch,
+        local: OsString,
+    },
+    Remove(Branch),
+}
+
+impl BranchOp {
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::Fetch(_) => "Fetch branches",
+            Self::Publish { .. } => "Create branch on remote",
+            Self::Create { unborn: true, .. } => "Create and check out first branch",
+            Self::Create { .. } => "Create local branch",
+            Self::Checkout { .. } => "Check out branch",
+            Self::Remove(b) if b.remote.is_some() => "Delete branch on remote",
+            Self::Remove(_) => "Delete local branch",
+        }
+    }
+    pub fn description(&self) -> String {
+        match self {
+            Self::Fetch(remote) => format!(
+                "Fetch from {}",
+                remote.as_deref().unwrap_or("all configured remotes")
+            ),
+            Self::Publish { base, remote, .. } => format!(
+                "Create on {remote} from {}",
+                base.as_ref().map_or_else(|| "HEAD".into(), Branch::display)
+            ),
+            Self::Create { unborn: true, .. } => "Name the branch for the first commit".into(),
+            Self::Create { base, .. } => format!(
+                "Start from {}",
+                base.as_ref().map_or_else(|| "HEAD".into(), Branch::display)
+            ),
+            Self::Checkout { branch, .. } if branch.remote.is_some() => {
+                format!("Track {} in a local branch", branch.display())
+            }
+            Self::Checkout { branch, .. } => format!("Switch working tree to {}", branch.display()),
+            Self::Remove(b) => match &b.remote {
+                Some(r) => format!("Delete {} from the remote {r}?", b.name.to_string_lossy()),
+                None => format!("Delete local branch {}?", b.display()),
+            },
+        }
+    }
+    pub fn run(&self, repo: &Repo) -> Result<Option<BranchKey>> {
+        match self {
+            Self::Fetch(remote) => {
+                let mut cmd = repo.cmd(&["fetch"]);
+                if let Some(name) = remote {
+                    cmd.arg("--").arg(name);
+                } else {
+                    cmd.arg("--all");
+                }
+                run_write(cmd)?;
+                Ok(None)
+            }
+            Self::Publish { base, remote, name } => {
+                valid_name(repo, name.as_ref())?;
+                let src = base.as_ref().map_or("HEAD", |b| b.oid.as_str());
+                let target = format!("refs/heads/{name}");
+                let mut cmd = repo.cmd(&["push", "--no-follow-tags"]);
+                cmd.arg(format!("--force-with-lease={target}:"))
+                    .arg("--")
+                    .arg(remote)
+                    .arg(format!("{src}:{target}"));
+                run_write(cmd)?;
+                Ok(Some((Some(remote.clone()), name.into())))
+            }
+            Self::Create { base, name, unborn } => {
+                valid_name(repo, name.as_ref())?;
+                if *unborn {
+                    ensure!(
+                        checked(repo.cmd(&["rev-parse", "--revs-only", "HEAD"]))?.is_empty(),
+                        "HEAD now has a commit. Reopen Create local branch to choose its starting point."
+                    );
+                    let mut cmd = repo.cmd(&["switch", "-c"]);
+                    cmd.arg(name);
+                    run_write(cmd)?;
+                    return Ok(Some((None, name.into())));
+                }
+                let mut cmd = repo.cmd(&["branch", "--no-track", "--"]);
+                cmd.arg(name)
+                    .arg(base.as_ref().map_or("HEAD", |b| b.oid.as_str()));
+                run_write(cmd)?;
+                Ok(Some((None, name.into())))
+            }
+            Self::Checkout { branch, local } => {
+                valid_name(repo, local)?;
+                let mut cmd = repo.cmd(&["switch", "--no-guess"]);
+                if branch.remote.is_some() {
+                    let mut local_ref = OsString::from("refs/heads/");
+                    local_ref.push(local);
+                    let mut query =
+                        repo.cmd(&["for-each-ref", "--format=%(refname)%00%(upstream)"]);
+                    query.arg(&local_ref);
+                    let refs = checked(query)?;
+                    let existing = refs
+                        .split(|&b| b == b'\n')
+                        .filter_map(|line| {
+                            let mut parts = line.splitn(2, |&b| b == 0);
+                            Some((parts.next()?, parts.next()?))
+                        })
+                        .find(|(name, _)| *name == local_ref.as_encoded_bytes());
+                    if let Some((_, upstream)) = existing {
+                        ensure!(
+                            upstream == branch.reference.as_encoded_bytes(),
+                            "Local branch {} already exists with different tracking. Choose another local name.",
+                            local.to_string_lossy()
+                        );
+                        cmd.arg("--").arg(local);
+                    } else {
+                        cmd.args(["--track", "-c"])
+                            .arg(local)
+                            .arg("--")
+                            .arg(&branch.reference);
+                    }
+                } else {
+                    cmd.arg("--").arg(&branch.name);
+                }
+                run_write(cmd)?;
+                Ok(Some((None, local.clone())))
+            }
+            Self::Remove(branch) => {
+                let cmd = if let Some(remote) = &branch.remote {
+                    let mut target = OsString::from("refs/heads/");
+                    target.push(&branch.name);
+                    let mut lease = OsString::from("--force-with-lease=");
+                    lease.push(&target);
+                    lease.push(":");
+                    lease.push(&branch.oid);
+                    let mut cmd = repo.cmd(&["push", "--no-follow-tags"]);
+                    cmd.arg(lease)
+                        .args(["--delete", "--"])
+                        .arg(remote)
+                        .arg(target);
+                    cmd
+                } else {
+                    let mut cmd = repo.cmd(&["branch", "-d", "--"]);
+                    cmd.arg(&branch.name);
+                    cmd
+                };
+                run_write(cmd)?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn valid_name(repo: &Repo, name: &OsStr) -> Result<()> {
+    ensure!(
+        !name.is_empty() && !name.as_encoded_bytes().starts_with(b"-"),
+        "Enter a valid local branch name"
+    );
+    let mut reference = OsString::from("refs/heads/");
+    reference.push(name);
+    let mut cmd = repo.cmd(&["check-ref-format"]);
+    cmd.arg(reference);
+    checked(cmd).context("Invalid local branch name")?;
+    Ok(())
+}
+
+fn checked(mut cmd: Command) -> Result<Vec<u8>> {
+    let output = cmd
+        .stdin(Stdio::inherit())
+        .output()
+        .context("Could not run Git")?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr);
+        if error.trim().is_empty() {
+            bail!("Git exited with {}", output.status);
+        }
+        bail!("{}", error.trim());
+    }
+    Ok(output.stdout)
+}
+
+// The caller lends Git the terminal. Forward stderr live for hooks and credentials,
+// and retain the tail of a failure for the dialog after the TUI resumes.
+fn run_write(mut cmd: Command) -> Result<()> {
+    let mut child = cmd
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Could not start Git")?;
+    let mut errors = child.stderr.take().unwrap();
+    let mut buffer = [0; 4096];
+    let mut tail = Vec::new();
+    let terminal = io::stderr().is_terminal();
+    loop {
+        let n = errors.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        if terminal {
+            let _ = io::stderr().write_all(&buffer[..n]);
+        }
+        tail.extend_from_slice(&buffer[..n]);
+        if tail.len() > 16384 {
+            tail.drain(..tail.len() - 16384);
+        }
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        let msg = String::from_utf8_lossy(&tail);
+        if msg.trim().is_empty() {
+            bail!("Git exited with {status}");
+        }
+        bail!("{}", msg.trim());
+    }
+    Ok(())
+}

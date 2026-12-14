@@ -77,15 +77,15 @@ pub fn regions(area: Rect, app: &App) -> [Rect; 5] {
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Fill(1),
-        Constraint::Length(if app.console_open {
+        Constraint::Length(if app.console.open {
             (area.height / 3).max(3).min(area.height.saturating_sub(5))
         } else {
             0
         }),
         Constraint::Length(
             if (app.view == View::Changes && app.popup.is_none())
-                || (app.console_open
-                    && (app.pending_change.is_some() || app.pending_branch.is_some()))
+                || (app.console.open
+                    && (app.changes.pending_commit.is_some() || app.pending_branch.is_some()))
             {
                 2 + u16::from(
                     app.notice.is_some() && app.view == View::Changes && app.popup.is_none(),
@@ -101,24 +101,33 @@ pub fn regions(area: Rect, app: &App) -> [Rect; 5] {
 pub fn draw(f: &mut Frame, app: &App) -> usize {
     let area = f.area();
     let [header, bar, body, console, footer] = regions(area, app);
-    let offset = if app.console_open {
+    let offset = if app.console.open {
         draw_console(
             f.buffer_mut(),
             console,
             &app.repo.console,
-            app.console_anchor,
-            app.console_offset,
+            app.console.anchor,
+            app.console.offset,
         )
     } else {
         0
     };
+    header_bar(f, header, bar, app);
+    view_body(f, body, app);
+    draw_footer(f, footer, app);
+    draw_popup(f, body, app);
+    apply_color_preference(f.buffer_mut());
+    offset
+}
+
+fn header_bar(f: &mut Frame, header: Rect, bar: Rect, app: &App) {
     let name = app
         .repo
         .root
         .file_name()
         .unwrap_or(app.repo.root.as_os_str())
         .to_string_lossy();
-    let status = app.status.as_ref();
+    let status = app.changes.status.as_ref();
     let branch = status.map_or("…", |s| s.branch.as_str());
     let remote = status.map_or("…", |s| s.remote.as_deref().unwrap_or("none"));
     let identity_width = if header.width >= 70 {
@@ -159,7 +168,9 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
         tabs.push(text("  ", DIM));
     }
     f.render_widget(Paragraph::new(Line::from(tabs)), bar);
+}
 
+fn view_body(f: &mut Frame, body: Rect, app: &App) {
     if app.view == View::Branches {
         branch_list(f, body, app);
     } else if !panes_side_by_side(body.width) {
@@ -175,10 +186,13 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
         listing(f, list, app);
         preview(f, detail, app);
     }
-    let hints = match (app.focus, app.view) {
+}
+
+fn navigation_hints(app: &App) -> &'static str {
+    match (app.focus, app.view) {
         (Focus::Preview, View::History) => "Enter files   ↑↓ scroll   Esc list",
         (Focus::Preview, _) => "Esc list   ↑↓ scroll   Shift+←→ pan",
-        (Focus::List, View::History) if app.results.is_some() => {
+        (Focus::List, View::History) if app.history.results.is_some() => {
             "Enter files   ↑↓ results   Esc graph"
         }
         (Focus::List, View::History) => "Enter files   ↑↓ commits",
@@ -193,7 +207,11 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
         }
         (Focus::List, View::Branches) => "Enter actions   Esc parent   n create",
         (Focus::List, View::Changes) => "Enter patch   Shift/F4 section",
-    };
+    }
+}
+
+fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
+    let hints = navigation_hints(app);
     let search_hint = if app.view == View::Changes {
         ""
     } else {
@@ -220,7 +238,11 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
         }
         Some(Popup::BranchAction(_)) => " Enter confirm   Esc cancel".to_owned(),
         None if matches!(app.view, View::Branches | View::Changes)
-            && let Some(rebase) = app.status.as_ref().and_then(|s| s.pending_rebase.as_ref()) =>
+            && let Some(rebase) = app
+                .changes
+                .status
+                .as_ref()
+                .and_then(|s| s.pending_rebase.as_ref()) =>
         {
             format!(
                 " {}   F1 rebase actions   Tab views{edit_hint}",
@@ -229,6 +251,7 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
         }
         None if matches!(app.view, View::Branches | View::Changes)
             && app
+                .changes
                 .status
                 .as_ref()
                 .is_some_and(|s| s.pending_merge.is_some()) =>
@@ -236,7 +259,7 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
             format!(" Merge in progress   F1 merge actions   Tab views{edit_hint}")
         }
         None if matches!(app.view, View::Changes | View::Branches)
-            && let Some(name) = app.status.as_ref().and_then(|s| s.operation_name()) =>
+            && let Some(name) = app.changes.status.as_ref().and_then(|s| s.operation_name()) =>
         {
             format!(" {name} in progress   F1 recovery actions   Tab views{edit_hint}")
         }
@@ -252,6 +275,7 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
     };
     if app.view == View::Changes && app.popup.is_none() {
         if app
+            .changes
             .status
             .as_ref()
             .and_then(|s| s.operation_name())
@@ -264,6 +288,9 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
         }
     }
     f.render_widget(Paragraph::new(footer_text).fg(DIM), footer);
+}
+
+fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
     match &app.popup {
         Some(Popup::Actions(actions, i)) => {
             let outer = centered(body, 56, actions.len() as u16 + 2);
@@ -319,8 +346,6 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
         Some(Popup::BranchFilter { .. }) => {}
         None => {}
     }
-    apply_color_preference(f.buffer_mut());
-    offset
 }
 
 fn draw_console(
@@ -494,7 +519,7 @@ fn branch_list(f: &mut Frame, area: Rect, app: &App) {
                     ),
                 ];
                 if b.current
-                    && let Some(s) = &app.status
+                    && let Some(s) = &app.changes.status
                     && let Some(track) = &s.tracking
                 {
                     line.push(text(
@@ -565,7 +590,7 @@ fn commit_dialog(f: &mut Frame, area: Rect, app: &App, draft: &Draft) {
         Constraint::Length(if draft.error.is_some() { 5 } else { 0 }),
     ])
     .areas(inner);
-    if let Some(status) = &app.status {
+    if let Some(status) = &app.changes.status {
         let range = status.section(Side::Staged);
         let staged = range.len();
         let mut names = status.files[range]
@@ -599,11 +624,11 @@ fn commit_dialog(f: &mut Frame, area: Rect, app: &App, draft: &Draft) {
 }
 
 fn outgoing(f: &mut Frame, area: Rect, app: &App, selected: Option<usize>) {
-    let data = app.outgoing.as_ref();
+    let data = app.changes.outgoing.as_ref();
     let target = data.and_then(|o| o.target.as_ref()).map(|t| t.display());
     let title = target.map_or_else(|| "Unpushed".into(), |t| format!("Unpushed → {t}"));
     let inner = content(f, area, &title, selected.is_some());
-    if let Some(error) = &app.outgoing_error {
+    if let Some(error) = &app.changes.outgoing_error {
         return note(f, inner, error, RED);
     }
     let Some(data) = data else {
@@ -702,198 +727,210 @@ fn listing(f: &mut Frame, area: Rect, app: &App) {
     let focused = app.focus == Focus::List;
     match app.view {
         View::Branches => branch_list(f, area, app),
-        View::Changes => {
-            let count = app.outgoing.as_ref().map_or(1, |o| {
-                (o.commits.len() + usize::from(o.note.is_some())).clamp(1, 4)
-            });
-            let [commits, files] = Layout::vertical([
-                Constraint::Length((count as u16 + 2).min(area.height / 2)),
-                Constraint::Fill(1),
-            ])
-            .areas(area);
-            outgoing(f, commits, app, None);
-            let title = if app.marked.is_empty() {
-                "Changes".into()
-            } else {
-                format!("Changes · {} marked", app.marked.len())
-            };
-            let inner = content(f, files, &title, focused);
-            if let Some(e) = &app.status_error {
-                return note(f, inner, e, RED);
+        View::Changes => changes_list(f, area, app, focused),
+        View::History => history_list(f, area, app, focused),
+        View::Files => files_list(f, area, app, focused),
+    }
+}
+
+fn changes_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
+    let count = app.changes.outgoing.as_ref().map_or(1, |o| {
+        (o.commits.len() + usize::from(o.note.is_some())).clamp(1, 4)
+    });
+    let [commits, files] = Layout::vertical([
+        Constraint::Length((count as u16 + 2).min(area.height / 2)),
+        Constraint::Fill(1),
+    ])
+    .areas(area);
+    outgoing(f, commits, app, None);
+    let title = if app.changes.marked.is_empty() {
+        "Changes".into()
+    } else {
+        format!("Changes · {} marked", app.changes.marked.len())
+    };
+    let inner = content(f, files, &title, focused);
+    if let Some(e) = &app.changes.status_error {
+        return note(f, inner, e, RED);
+    }
+    let Some(status) = &app.changes.status else {
+        return note(f, inner, "Reading working tree…", DIM);
+    };
+    if status.files.is_empty() {
+        return note(f, inner, "Working tree clean", TEAL);
+    }
+    let mut headings = Vec::with_capacity(3);
+    let mut selected = app.changes.index;
+    for (side, color) in [
+        (Side::Staged, TEAL),
+        (Side::Unstaged, GOLD),
+        (Side::Conflicted, RED),
+    ] {
+        let range = status.section(side);
+        if !range.is_empty() {
+            headings.push((
+                range.start + headings.len(),
+                format!("{side}  {}", range.len()),
+                color,
+            ));
+            if app.changes.index >= range.start {
+                selected += 1;
             }
-            let Some(status) = &app.status else {
-                return note(f, inner, "Reading working tree…", DIM);
-            };
-            if status.files.is_empty() {
-                return note(f, inner, "Working tree clean", TEAL);
-            }
-            let mut headings = Vec::with_capacity(3);
-            let mut selected = app.index;
-            for (side, color) in [
-                (Side::Staged, TEAL),
-                (Side::Unstaged, GOLD),
-                (Side::Conflicted, RED),
-            ] {
-                let range = status.section(side);
-                if !range.is_empty() {
-                    headings.push((
-                        range.start + headings.len(),
-                        format!("{side}  {}", range.len()),
-                        color,
-                    ));
-                    if app.index >= range.start {
-                        selected += 1;
-                    }
-                }
-            }
-            draw_rows(
-                f,
-                inner,
-                status.files.len() + headings.len(),
-                selected,
-                focused,
-                |row| {
-                    let prior = headings.partition_point(|(i, _, _)| *i < row);
-                    if let Some((i, title, color)) = headings.get(prior)
-                        && *i == row
-                    {
-                        return Line::from(text(title, *color).bold());
-                    }
-                    let (side, file) = &status.files[row - prior];
-                    let marked = app.working().is_some_and(|(active, _)| active == side)
-                        && app.marked.contains(&file.path);
-                    let mut line = file_line(file);
-                    line.spans.insert(
-                        0,
-                        text(
-                            if marked { "[x] " } else { "[ ] " },
-                            if marked { TEAL } else { DIM },
-                        ),
-                    );
-                    line
-                },
-            );
-        }
-        View::History => {
-            let hist = app.history();
-            let title = if let Some(q) = &hist.search {
-                format!(
-                    "Search · {}",
-                    if q.term.is_empty() {
-                        "filtered history"
-                    } else {
-                        &q.term
-                    }
-                )
-            } else if app.all {
-                "History · all branches".into()
-            } else {
-                "History · HEAD".into()
-            };
-            let inner = content(f, area, &title, focused);
-            if let Some(err) = &hist.error {
-                return note(f, inner, err, RED);
-            }
-            if hist.rows.is_empty() {
-                let message = if !hist.done {
-                    "Reading history…"
-                } else if hist.search.is_some() {
-                    "No matching commits"
-                } else {
-                    "No commits yet"
-                };
-                return note(f, inner, message, DIM);
-            }
-            draw_rows(f, inner, hist.rows.len(), hist.index, focused, |n| {
-                let row = &hist.rows[n];
-                let lane = row.lane.replace('*', "●");
-                let mut spans = vec![text(lane, TEAL)];
-                if let Some(c) = &row.commit {
-                    spans.push(text(format!("{} ", &c.id[..8]), GOLD));
-                    if !c.refs.is_empty() {
-                        spans.push(text(format!("({}) ", c.refs), BLUE));
-                    }
-                    spans.extend([
-                        text(&c.subject, FG),
-                        text(format!("  {} · {}", c.author, c.date), DIM),
-                    ]);
-                }
-                Line::from(spans)
-            });
-        }
-        View::Files => {
-            let title = if let Some(d) = &app.detail {
-                if d.parents.len() > 1 {
-                    format!(
-                        "Files · parent {}/{} · {}",
-                        app.parent + 1,
-                        d.parents.len(),
-                        &d.parents[app.parent][..8]
-                    )
-                } else {
-                    format!("Files · {}", &d.id[..8])
-                }
-            } else {
-                "Files".into()
-            };
-            let inner = content(f, area, &title, focused);
-            if let Some(err) = app.detail_error.as_ref().or(app.preview_error.as_ref())
-                && app.files.is_none()
-            {
-                return note(f, inner, err, RED);
-            }
-            let Some(files) = &app.files else {
-                return note(f, inner, "Reading changed files…", DIM);
-            };
-            if files.is_empty() {
-                return note(f, inner, "No changed files in this comparison", DIM);
-            }
-            draw_rows(f, inner, files.len(), app.file_index, focused, |n| {
-                file_line(&files[n])
-            });
         }
     }
+    draw_rows(
+        f,
+        inner,
+        status.files.len() + headings.len(),
+        selected,
+        focused,
+        |row| {
+            let prior = headings.partition_point(|(i, _, _)| *i < row);
+            if let Some((i, title, color)) = headings.get(prior)
+                && *i == row
+            {
+                return Line::from(text(title, *color).bold());
+            }
+            let (side, file) = &status.files[row - prior];
+            let marked = app
+                .changes
+                .selected()
+                .is_some_and(|(active, _)| active == side)
+                && app.changes.marked.contains(&file.path);
+            let mut line = file_line(file);
+            line.spans.insert(
+                0,
+                text(
+                    if marked { "[x] " } else { "[ ] " },
+                    if marked { TEAL } else { DIM },
+                ),
+            );
+            line
+        },
+    );
+}
+fn history_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
+    let hist = app.history.active();
+    let title = if let Some(q) = &hist.search {
+        format!(
+            "Search · {}",
+            if q.term.is_empty() {
+                "filtered history"
+            } else {
+                &q.term
+            }
+        )
+    } else if app.history.all {
+        "History · all branches".into()
+    } else {
+        "History · HEAD".into()
+    };
+    let inner = content(f, area, &title, focused);
+    if let Some(err) = &hist.error {
+        return note(f, inner, err, RED);
+    }
+    if hist.rows.is_empty() {
+        let message = if !hist.done {
+            "Reading history…"
+        } else if hist.search.is_some() {
+            "No matching commits"
+        } else {
+            "No commits yet"
+        };
+        return note(f, inner, message, DIM);
+    }
+    draw_rows(f, inner, hist.rows.len(), hist.index, focused, |n| {
+        let row = &hist.rows[n];
+        let lane = row.lane.replace('*', "●");
+        let mut spans = vec![text(lane, TEAL)];
+        if let Some(c) = &row.commit {
+            spans.push(text(format!("{} ", &c.id[..8]), GOLD));
+            if !c.refs.is_empty() {
+                spans.push(text(format!("({}) ", c.refs), BLUE));
+            }
+            spans.extend([
+                text(&c.subject, FG),
+                text(format!("  {} · {}", c.author, c.date), DIM),
+            ]);
+        }
+        Line::from(spans)
+    });
+}
+fn files_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
+    let title = if let Some(d) = &app.history.detail {
+        if d.parents.len() > 1 {
+            format!(
+                "Files · parent {}/{} · {}",
+                app.files.parent + 1,
+                d.parents.len(),
+                &d.parents[app.files.parent][..8]
+            )
+        } else {
+            format!("Files · {}", &d.id[..8])
+        }
+    } else {
+        "Files".into()
+    };
+    let inner = content(f, area, &title, focused);
+    if let Some(err) = app
+        .history
+        .detail_error
+        .as_ref()
+        .or(app.preview.error.as_ref())
+        && app.files.entries.is_none()
+    {
+        return note(f, inner, err, RED);
+    }
+    let Some(files) = &app.files.entries else {
+        return note(f, inner, "Reading changed files…", DIM);
+    };
+    if files.is_empty() {
+        return note(f, inner, "No changed files in this comparison", DIM);
+    }
+    draw_rows(f, inner, files.len(), app.files.index, focused, |n| {
+        file_line(&files[n])
+    });
 }
 
 fn preview(f: &mut Frame, area: Rect, app: &App) {
     let focus = app.focus == Focus::Preview;
     if app.view == View::History {
         let inner = content(f, area, "Commit", focus);
-        if let Some(e) = &app.detail_error {
+        if let Some(e) = &app.history.detail_error {
             return note(f, inner, e, RED);
         }
-        if let Some(d) = &app.detail {
+        if let Some(d) = &app.history.detail {
             let lines = d
                 .text
                 .iter()
-                .skip(app.scroll)
+                .skip(app.preview.scroll)
                 .map(|s| Line::from(s.as_str()))
                 .collect::<Vec<_>>();
             f.render_widget(
                 Paragraph::new(lines)
                     .fg(FG)
-                    .scroll((0, app.pan.min(u16::MAX as usize) as u16)),
+                    .scroll((0, app.preview.pan.min(u16::MAX as usize) as u16)),
                 inner,
             );
-        } else if app.history().selected().is_some() {
+        } else if app.history.active().selected().is_some() {
             note(f, inner, "Reading commit…", DIM);
         }
         return;
     }
     let title = match app.view {
         View::Changes => app
-            .working()
+            .changes
+            .selected()
             .map(|(side, file)| format!("{side} · {}", file.name())),
         _ => app.current_file().map(File::name),
     };
     let inner = content(f, area, title.as_deref().unwrap_or("Patch"), focus);
-    if let Some(e) = &app.preview_error {
+    if let Some(e) = &app.preview.error {
         return note(f, inner, e, RED);
     }
     if title.is_none() {
         return;
     }
-    let Some(patch) = &app.patch else {
+    let Some(patch) = &app.preview.patch else {
         return note(f, inner, "Reading patch…", DIM);
     };
     if patch.lines.is_empty() {
@@ -907,7 +944,7 @@ fn preview(f: &mut Frame, area: Rect, app: &App) {
     let lines = patch
         .lines
         .iter()
-        .skip(app.scroll)
+        .skip(app.preview.scroll)
         .take(body.height.into())
         .map(|s| {
             let color = if s.starts_with("@@") {
@@ -925,7 +962,7 @@ fn preview(f: &mut Frame, area: Rect, app: &App) {
         })
         .collect::<Vec<_>>();
     f.render_widget(
-        Paragraph::new(lines).scroll((0, app.pan.min(u16::MAX as usize) as u16)),
+        Paragraph::new(lines).scroll((0, app.preview.pan.min(u16::MAX as usize) as u16)),
         body,
     );
     if patch.truncated {

@@ -88,6 +88,62 @@ impl Drop for PromptRegion {
     }
 }
 
+fn run_foreground(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
+    if app.pending_branch.is_none()
+        && app.changes.pending_commit.is_none()
+        && app.changes.pending_editor.is_none()
+    {
+        return Ok(());
+    }
+    // Stop reading keys until the foreground command releases the terminal.
+    let frame = terminal.draw(|f| {
+        ui::draw(f, app);
+    })?;
+    let [_, _, _, panel, footer] = ui::regions(frame.area, app);
+    let mut repo = app.repo.clone();
+    terminal.show_cursor()?;
+    input_mode(false)?;
+    let region = if app.changes.pending_editor.is_none()
+        && app.console.open
+        && panel.height >= 3
+        && PromptRegion::available(footer)
+    {
+        crossterm::terminal::disable_raw_mode()?;
+        repo.console.output = WriteOutput::Panel(std::sync::Arc::new(std::sync::Mutex::new(
+            ui::LiveConsole::new(panel),
+        )));
+        Some(PromptRegion::enter(footer)?)
+    } else {
+        ratatui::try_restore()?;
+        repo.console.output = WriteOutput::Terminal;
+        None
+    };
+    if let Some(path) = app.changes.pending_editor.take() {
+        if let Err(error) = editor::open(&repo, &path) {
+            app.popup = Some(app::Popup::ChangeError(crate::error_message(error)));
+        }
+        app.read_status();
+    } else if let Some(dialog) = app.pending_branch.take() {
+        let outcome = dialog.operation.run(&repo);
+        app.finish_branch(dialog, outcome);
+    } else if let Some(op) = app.changes.pending_commit.take() {
+        let outcome = op.commit(&repo);
+        app.finish_change(op, outcome);
+    }
+    drop(region);
+    crossterm::terminal::enable_raw_mode()?;
+    if matches!(repo.console.output, WriteOutput::Terminal) {
+        crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
+    }
+    crossterm::execute!(
+        io::stdout(),
+        crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
+    )?;
+    *terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(io::stdout()))?;
+    input_mode(true)?;
+    Ok(())
+}
+
 fn run() -> Result<()> {
     if let Some(arg) = std::env::args_os().nth(1) {
         if arg == "--help" || arg == "-h" {
@@ -130,7 +186,7 @@ fn run() -> Result<()> {
         while !app.quit {
             let mut offset = 0;
             let frame = terminal.draw(|f| offset = ui::draw(f, &app))?;
-            app.console_offset = offset;
+            app.console.offset = offset;
             let split = ui::panes_side_by_side(frame.area.width);
             let first = app.next_message(&rx)?;
             for msg in std::iter::once(first).chain(rx.try_iter()).take(128) {
@@ -146,63 +202,8 @@ fn run() -> Result<()> {
                             }
                             _ => {}
                         }
-                        if app.pending_branch.is_some()
-                            || app.pending_change.is_some()
-                            || app.pending_editor.is_some()
-                        {
-                            // Stop reading keys until the foreground command releases the terminal.
-                            let frame = terminal.draw(|f| {
-                                ui::draw(f, &app);
-                            })?;
-                            let [_, _, _, panel, footer] = ui::regions(frame.area, &app);
-                            let mut repo = app.repo.clone();
-                            terminal.show_cursor()?;
-                            input_mode(false)?;
-                            let region = if app.pending_editor.is_none()
-                                && app.console_open
-                                && panel.height >= 3
-                                && PromptRegion::available(footer)
-                            {
-                                crossterm::terminal::disable_raw_mode()?;
-                                repo.console.output = WriteOutput::Panel(std::sync::Arc::new(
-                                    std::sync::Mutex::new(ui::LiveConsole::new(panel)),
-                                ));
-                                Some(PromptRegion::enter(footer)?)
-                            } else {
-                                ratatui::try_restore()?;
-                                repo.console.output = WriteOutput::Terminal;
-                                None
-                            };
-                            if let Some(path) = app.pending_editor.take() {
-                                if let Err(error) = editor::open(&repo, &path) {
-                                    app.popup = Some(app::Popup::ChangeError(format!("{error:#}")));
-                                }
-                                app.read_status();
-                            } else if let Some(dialog) = app.pending_branch.take() {
-                                let outcome = dialog.operation.run(&repo);
-                                app.finish_branch(dialog, outcome);
-                            } else if let Some(op) = app.pending_change.take() {
-                                let outcome = op.commit(&repo);
-                                app.finish_change(op, outcome);
-                            }
-                            drop(region);
-                            crossterm::terminal::enable_raw_mode()?;
-                            if matches!(repo.console.output, WriteOutput::Terminal) {
-                                crossterm::execute!(
-                                    io::stdout(),
-                                    crossterm::terminal::EnterAlternateScreen
-                                )?;
-                            }
-                            crossterm::execute!(
-                                io::stdout(),
-                                crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
-                            )?;
-                            terminal = ratatui::Terminal::new(
-                                ratatui::backend::CrosstermBackend::new(io::stdout()),
-                            )?;
-                            input_mode(true)?;
-                        }
-                        if !app.quit && !app.index_busy {
+                        run_foreground(&mut app, &mut terminal)?;
+                        if !app.quit && !app.changes.index_busy {
                             read_next.send(())?;
                         }
                     }
@@ -223,6 +224,14 @@ fn run() -> Result<()> {
     ratatui::try_restore()?;
     modes?;
     result
+}
+
+fn error_message(error: anyhow::Error) -> String {
+    format!("{error:#}")
+}
+
+fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
 fn main() -> std::process::ExitCode {

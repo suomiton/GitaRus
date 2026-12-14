@@ -1,0 +1,114 @@
+use super::{App, BranchDialog, BranchOp, Draft, KeyCode, Popup, Side, View, shifted};
+impl App {
+    pub(super) fn popup_key(&mut self, popup: Popup, code: KeyCode) {
+        use KeyCode::*;
+        match popup {
+            Popup::StageWarning(files, warning) => match code {
+                Enter => self.update_index(Side::Conflicted, files, true),
+                Esc => {}
+                _ => self.popup = Some(Popup::StageWarning(files, warning)),
+            },
+            Popup::DiscardDraft { draft, quit } => match code {
+                Enter => self.quit = quit,
+                Esc => self.popup = Some(Popup::Commit(draft)),
+                _ => self.popup = Some(Popup::DiscardDraft { draft, quit }),
+            },
+            Popup::Commit(draft) => self.draft_key(draft, code),
+            Popup::ChangeError(message) => {
+                if !matches!(code, Enter | Esc) {
+                    self.popup = Some(Popup::ChangeError(message));
+                }
+            }
+            Popup::Outgoing(i) => self.outgoing_key(i, code),
+            Popup::Actions(actions, i) => match code {
+                Esc | F(1) => {}
+                Enter => self.act(actions[i].clone()),
+                code => {
+                    let delta = match code {
+                        Up => -1,
+                        Down => 1,
+                        _ => 0,
+                    };
+                    let new = shifted(i, delta, actions.len());
+                    self.popup = Some(Popup::Actions(actions, new));
+                }
+            },
+            Popup::BranchFilter { previous } => match code {
+                Esc => {
+                    self.branches.filter = previous.into();
+                    self.branches.filter_changed();
+                }
+                Enter => {}
+                code => {
+                    self.branches.filter.key(code);
+                    self.branches.filter_changed();
+                    self.popup = Some(Popup::BranchFilter { previous });
+                }
+            },
+            Popup::BranchAction(dialog) => self.branch_dialog_key(dialog, code),
+            Popup::Search(mut form) => match code {
+                Esc => {}
+                Enter => {
+                    if let Some(query) = form.query(&self.repo) {
+                        self.history.results = Some(self.new_history(Some(query)));
+                        self.show(View::History);
+                    } else {
+                        self.popup = Some(Popup::Search(form));
+                    }
+                }
+                code => {
+                    form.key(code);
+                    self.popup = Some(Popup::Search(form));
+                }
+            },
+        }
+    }
+    fn draft_key(&mut self, mut draft: Draft, code: KeyCode) {
+        use KeyCode::*;
+        match code {
+            Esc if !draft.message.value.is_empty() => {
+                self.popup = Some(Popup::DiscardDraft { draft, quit: false })
+            }
+            Esc => {}
+            Enter if !draft.message.value.trim().is_empty() => {
+                self.changes.pending_commit = Some(draft)
+            }
+            code => {
+                if code == Enter {
+                    draft.error = Some("Enter a commit message".into());
+                } else if code == F(3) {
+                    draft.message.insert("\n");
+                } else {
+                    draft.message.key(code);
+                }
+                self.popup = Some(Popup::Commit(draft));
+            }
+        }
+    }
+    fn branch_dialog_key(&mut self, mut dialog: BranchDialog, code: KeyCode) {
+        use KeyCode::*;
+        match code {
+            Esc => self.integration_task.invalidate(),
+            Enter
+                if matches!(dialog.operation, BranchOp::Integrate(_))
+                    && dialog.preview.is_none() =>
+            {
+                self.popup = Some(Popup::BranchAction(dialog));
+            }
+            Enter => {
+                if let Err(message) = dialog.apply_input() {
+                    dialog.error = Some(message.into());
+                    self.popup = Some(Popup::BranchAction(dialog));
+                } else {
+                    self.pending_branch = Some(dialog);
+                }
+            }
+            code => {
+                if let Some(value) = &mut dialog.input {
+                    value.key(code);
+                }
+                self.popup = Some(Popup::BranchAction(dialog));
+            }
+        }
+    }
+}

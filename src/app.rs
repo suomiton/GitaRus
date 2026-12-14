@@ -1,6 +1,13 @@
+mod actions;
+mod dialogs;
+mod history;
+mod navigation;
 mod search;
-pub use search::{Field, Form};
 mod working_tree;
+
+pub use actions::Action;
+use history::History;
+pub use search::{Field, Form};
 
 use crate::branch_list::{BranchDialog, BranchList};
 use crate::branches::{BranchKey, BranchOp, Branches};
@@ -55,7 +62,7 @@ impl Task {
         self.job = Job::default();
         let (id, repo, tx, job) = (self.id, repo.clone(), tx.clone(), self.job.clone());
         thread::spawn(move || {
-            let result = work(repo, &job).map_err(|e| format!("{e:#}"));
+            let result = work(repo, &job).map_err(crate::error_message);
             if !job.cancelled() {
                 let _ = tx.send(reply(id, result));
             }
@@ -63,81 +70,6 @@ impl Task {
     }
 }
 impl Drop for Task {
-    fn drop(&mut self) {
-        self.job.cancel();
-    }
-}
-
-pub struct History {
-    id: u64,
-    job: Job,
-    next: Sender<()>,
-    pub rows: Vec<Row>,
-    pub index: usize,
-    pub done: bool,
-    pub waiting: bool,
-    pub error: Option<String>,
-    pub search: Option<Search>,
-}
-impl History {
-    fn start(id: u64, repo: Repo, output: Sender<Msg>, all: bool, search: Option<Search>) -> Self {
-        let job = Job::default();
-        let worker = job.clone();
-        let query = search.clone();
-        let (next, requests) = mpsc::channel();
-        thread::spawn(move || {
-            let result = repo.history(&worker, all, query.as_ref(), |rows, done| {
-                if worker.cancelled() || output.send(Msg::Page(id, Ok(rows), done)).is_err() {
-                    return false;
-                }
-                done || requests.recv().is_ok()
-            });
-            if let Err(error) = result
-                && !worker.cancelled()
-            {
-                let _ = output.send(Msg::Page(id, Err(format!("{error:#}")), true));
-            }
-        });
-        Self {
-            id,
-            job,
-            next,
-            rows: Vec::new(),
-            index: 0,
-            done: false,
-            waiting: true,
-            error: None,
-            search,
-        }
-    }
-    fn more(&mut self) {
-        if !self.done && !self.waiting {
-            self.waiting = self.next.send(()).is_ok();
-        }
-    }
-    fn select(&mut self, delta: isize) {
-        for _ in 0..delta.unsigned_abs() {
-            let pos = if delta < 0 {
-                (0..self.index)
-                    .rev()
-                    .find(|&i| self.rows[i].commit.is_some())
-            } else {
-                (self.index + 1..self.rows.len()).find(|&i| self.rows[i].commit.is_some())
-            };
-            let Some(i) = pos else {
-                break;
-            };
-            self.index = i;
-        }
-        if self.index + 12 >= self.rows.len() {
-            self.more();
-        }
-    }
-    pub fn selected(&self) -> Option<&Commit> {
-        self.rows.get(self.index)?.commit.as_ref()
-    }
-}
-impl Drop for History {
     fn drop(&mut self) {
         self.job.cancel();
     }
@@ -168,75 +100,6 @@ pub enum Focus {
     Preview,
 }
 
-#[derive(Clone)]
-pub enum Action {
-    EditFile,
-    Index,
-    Mark,
-    Section,
-    Commit,
-    Push,
-    Pull,
-    Outgoing,
-    Search,
-    ClearSearch,
-    CreateBranch,
-    PublishBranch(String),
-    CheckoutBranch,
-    DeleteBranch,
-    Branch(BranchOp),
-    FindBranch,
-    FetchBranches(Option<String>),
-    Scope,
-    Metadata,
-    Parent(usize, String),
-    More,
-    Refresh,
-    Quit,
-}
-impl Action {
-    pub fn title(&self, app: &App) -> String {
-        match self {
-            Self::EditFile => "Open file in editor  ·  e".into(),
-            Self::Index => {
-                if app.working().is_some_and(|(s, _)| *s == Side::Staged) {
-                    "Unstage files  ·  Space".into()
-                } else {
-                    "Stage files  ·  Space".into()
-                }
-            }
-            Self::Mark => "Mark or unmark file  ·  x".into(),
-            Self::Section => "Switch file section  ·  Shift / F4".into(),
-            Self::Commit => "Commit staged changes…  ·  c".into(),
-            Self::Push => "Push current branch  ·  p".into(),
-            Self::Pull => "Pull with rebase  ·  s".into(),
-            Self::Outgoing => "View unpushed commits…".into(),
-            Self::Search => "Search history…".into(),
-            Self::PublishBranch(r) => format!("Create branch on {r}…"),
-            Self::CreateBranch => "Create local branch…".into(),
-            Self::CheckoutBranch => "Check out branch…".into(),
-            Self::Branch(BranchOp::Integrate(op)) => format!("{}…", op.description()),
-            Self::Branch(op) => format!("{}…", op.title()),
-            Self::DeleteBranch => "Delete branch…".into(),
-            Self::FindBranch => "Search branches…".into(),
-            Self::FetchBranches(_) if app.view.is_history() => "Fetch all remotes…".into(),
-            Self::FetchBranches(_) => "Fetch branches…".into(),
-            Self::ClearSearch => "Return to graph".into(),
-            Self::Scope => if app.all {
-                "Show current HEAD"
-            } else {
-                "Show all branches"
-            }
-            .into(),
-            Self::Metadata => "Read commit metadata".into(),
-            Self::Parent(i, hash) => format!("Compare with parent {} · {:.10}", i + 1, hash),
-            Self::More => "Load more of this patch".into(),
-            Self::Refresh => "Refresh repository".into(),
-            Self::Quit => "Quit GitaRus".into(),
-        }
-    }
-}
-
 pub enum Popup {
     StageWarning(Vec<File>, String),
     DiscardDraft { draft: Draft, quit: bool },
@@ -249,103 +112,115 @@ pub enum Popup {
     BranchAction(BranchDialog),
 }
 
-pub struct App {
-    pub console_open: bool,
-    pub console_anchor: Option<u64>,
-    pub console_offset: usize,
-    pub repo: Repo,
-    tx: Sender<Msg>,
-    pub view: View,
-    pub focus: Focus,
-    pub popup: Option<Popup>,
+#[derive(Default)]
+pub struct ChangesState {
     pub status: Option<Status>,
+    pub status_error: Option<String>,
+    status_task: Task,
     pub index_busy: bool,
     pub marked: BTreeSet<PathBuf>,
     expanded_dirs: BTreeSet<PathBuf>,
+    pub index: usize,
     pub outgoing: Option<Outgoing>,
+    pub outgoing_error: Option<String>,
     outgoing_task: Task,
     outgoing_limit: usize,
-    pub outgoing_error: Option<String>,
-    pub notice: Option<String>,
-    pub pending_change: Option<Draft>,
+    pub pending_commit: Option<Draft>,
     pub pending_editor: Option<PathBuf>,
-    solo_shift: Option<ModifierKeyCode>,
-    pub branches: BranchList,
-    pub pending_branch: Option<BranchDialog>,
-    integration_task: Task,
-    branches_task: Task,
-    pub index: usize,
+}
+
+#[derive(Default)]
+pub struct ConsoleState {
+    pub open: bool,
+    pub anchor: Option<u64>,
+    pub offset: usize,
+}
+
+pub struct HistoryState {
     pub graph: History,
     pub results: Option<History>,
     pub all: bool,
     generation: u64,
     pub detail: Option<Detail>,
     pub detail_error: Option<String>,
+    detail_task: Task,
+    detail_due: Option<std::time::Instant>,
+}
+
+#[derive(Default)]
+pub struct FilesState {
+    pub entries: Option<Vec<File>>,
+    pub index: usize,
+    task: Task,
     pub parent: usize,
-    pub files: Option<Vec<File>>,
-    pub file_index: usize,
+}
+
+#[derive(Default)]
+pub struct PreviewState {
     pub patch: Option<Patch>,
-    pub preview_error: Option<String>,
-    pub status_error: Option<String>,
+    pub error: Option<String>,
+    task: Task,
     pub scroll: usize,
     pub pan: usize,
     limit: usize,
-    status_task: Task,
-    detail_task: Task,
-    detail_due: Option<std::time::Instant>,
-    files_task: Task,
-    patch_task: Task,
+}
+
+pub struct App {
+    pub changes: ChangesState,
+    pub console: ConsoleState,
+    pub history: HistoryState,
+    pub files: FilesState,
+    pub preview: PreviewState,
+
+    pub repo: Repo,
+    tx: Sender<Msg>,
+    pub view: View,
+    pub focus: Focus,
+    pub popup: Option<Popup>,
+    pub notice: Option<String>,
+    solo_shift: Option<ModifierKeyCode>,
+    pub branches: BranchList,
+    pub pending_branch: Option<BranchDialog>,
+    integration_task: Task,
+    branches_task: Task,
     pub quit: bool,
 }
 impl App {
     pub fn new(repo: Repo, tx: Sender<Msg>) -> Self {
         let graph = History::start(1, repo.clone(), tx.clone(), false, None);
         let mut app = Self {
-            console_open: false,
-            console_anchor: None,
-            console_offset: 0,
+            changes: ChangesState {
+                outgoing_limit: 64,
+                ..Default::default()
+            },
+            console: ConsoleState::default(),
+            history: HistoryState {
+                graph,
+                generation: 1,
+                all: false,
+                results: None,
+                detail: None,
+                detail_error: None,
+                detail_due: None,
+                detail_task: Task::default(),
+            },
+            files: FilesState::default(),
+            preview: PreviewState {
+                limit: PREVIEW_BYTES,
+                ..Default::default()
+            },
+
             repo,
             tx,
-            graph,
             view: View::Changes,
             focus: Focus::List,
             popup: None,
-            status: None,
-            marked: BTreeSet::new(),
-            expanded_dirs: BTreeSet::new(),
-            index_busy: false,
-            outgoing: None,
-            outgoing_task: Task::default(),
-            outgoing_limit: 64,
-            outgoing_error: None,
             notice: None,
-            pending_change: None,
-            pending_editor: None,
             solo_shift: None,
             branches: BranchList::default(),
             integration_task: Task::default(),
             branches_task: Task::default(),
             pending_branch: None,
-            index: 0,
-            results: None,
-            all: false,
-            generation: 1,
-            detail: None,
-            detail_error: None,
-            parent: 0,
-            files: None,
-            file_index: 0,
-            patch: None,
-            preview_error: None,
-            status_error: None,
-            scroll: 0,
-            pan: 0,
-            limit: PREVIEW_BYTES,
-            status_task: Task::default(),
-            detail_task: Task::default(),
-            detail_due: None,
-            files_task: Task::default(),
-            patch_task: Task::default(),
             quit: false,
         };
         app.read_status();
@@ -353,22 +228,13 @@ impl App {
         app
     }
 
-    pub fn history(&self) -> &History {
-        self.results.as_ref().unwrap_or(&self.graph)
-    }
-    fn history_mut(&mut self) -> &mut History {
-        self.results.as_mut().unwrap_or(&mut self.graph)
-    }
-    pub fn working(&self) -> Option<&(Side, File)> {
-        self.status.as_ref()?.files.get(self.index)
-    }
     pub fn current_file(&self) -> Option<&File> {
-        self.files.as_ref()?.get(self.file_index)
+        self.files.entries.as_ref()?.get(self.files.index)
     }
     pub fn read_status(&mut self) {
-        self.status_error = None;
-        let dirs = self.expanded_dirs.clone();
-        self.status_task.start(
+        self.changes.status_error = None;
+        let dirs = self.changes.expanded_dirs.clone();
+        self.changes.status_task.start(
             &self.repo,
             &self.tx,
             move |r, j| r.expanded_status(j, &dirs),
@@ -376,17 +242,17 @@ impl App {
         );
     }
     fn new_history(&mut self, search: Option<Search>) -> History {
-        self.generation += 1;
+        self.history.generation += 1;
         History::start(
-            self.generation,
+            self.history.generation,
             self.repo.clone(),
             self.tx.clone(),
-            self.all,
+            self.history.all,
             search,
         )
     }
     pub fn next_message(&mut self, rx: &mpsc::Receiver<Msg>) -> Result<Msg> {
-        if let Some(deadline) = self.detail_due {
+        if let Some(deadline) = self.history.detail_due {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if !remaining.is_zero() {
                 match rx.recv_timeout(remaining) {
@@ -403,15 +269,15 @@ impl App {
     }
 
     fn read_detail(&mut self) {
-        self.detail_due = None;
-        self.detail = None;
-        self.detail_error = None;
-        self.parent = 0;
-        self.scroll = 0;
-        self.pan = 0;
-        if let Some(commit) = self.history().selected() {
+        self.history.detail_due = None;
+        self.history.detail = None;
+        self.history.detail_error = None;
+        self.files.parent = 0;
+        self.preview.scroll = 0;
+        self.preview.pan = 0;
+        if let Some(commit) = self.history.active().selected() {
             let id = commit.id.clone();
-            self.detail_task.start(
+            self.history.detail_task.start(
                 &self.repo,
                 &self.tx,
                 move |r, j| r.detail(j, &id),
@@ -420,21 +286,21 @@ impl App {
         }
     }
     fn range(&self) -> Option<Comparison> {
-        let d = self.detail.as_ref()?;
+        let d = self.history.detail.as_ref()?;
         Some(Comparison {
             id: d.id.clone(),
-            parent: d.parents.get(self.parent).cloned(),
+            parent: d.parents.get(self.files.parent).cloned(),
         })
     }
     fn read_files(&mut self) {
-        self.patch_task.invalidate();
-        self.files = None;
-        self.preview_error = None;
-        self.patch = None;
-        self.file_index = 0;
+        self.preview.task.invalidate();
+        self.files.entries = None;
+        self.preview.error = None;
+        self.preview.patch = None;
+        self.files.index = 0;
         if let Some(range) = self.range() {
-            let query = self.history().search.clone();
-            self.files_task.start(
+            let query = self.history.active().search.clone();
+            self.files.task.start(
                 &self.repo,
                 &self.tx,
                 move |r, j| r.files(j, &range, query.as_ref()),
@@ -444,15 +310,16 @@ impl App {
     }
     fn read_patch(&mut self, more: bool) {
         if !more {
-            self.scroll = 0;
-            self.pan = 0;
-            self.limit = PREVIEW_BYTES;
-            self.patch = None;
+            self.preview.scroll = 0;
+            self.preview.pan = 0;
+            self.preview.limit = PREVIEW_BYTES;
+            self.preview.patch = None;
         }
-        self.preview_error = None;
+        self.preview.error = None;
         let selection = match self.view {
             View::Changes => self
-                .working()
+                .changes
+                .selected()
                 .map(|(side, file)| (file.clone(), Source::Work(*side))),
             View::Files => self
                 .current_file()
@@ -462,20 +329,21 @@ impl App {
         };
         if let Some((file, source)) = selection {
             let term = self
-                .history()
+                .history
+                .active()
                 .search
                 .as_ref()
                 .filter(|q| self.view == View::Files && q.changes && !q.term.is_empty())
                 .map(|q| q.term.clone());
-            let limit = self.limit;
-            self.patch_task.start(
+            let limit = self.preview.limit;
+            self.preview.task.start(
                 &self.repo,
                 &self.tx,
                 move |r, j| r.patch(j, &file, &source, limit, term.as_deref()),
                 Msg::Patch,
             );
         } else {
-            self.patch_task.invalidate();
+            self.preview.task.invalidate();
         }
     }
 
@@ -483,15 +351,15 @@ impl App {
         match msg {
             Msg::Console => self.repo.console.acknowledge(),
             Msg::StageWarning(files, warning) => {
-                self.index_busy = false;
+                self.changes.index_busy = false;
                 self.notice = None;
                 self.popup = Some(Popup::StageWarning(files, warning));
             }
             Msg::Index(result, status) => {
-                self.index_busy = false;
+                self.changes.index_busy = false;
                 match result {
                     Ok(message) => {
-                        self.marked.clear();
+                        self.changes.marked.clear();
                         self.notice = Some(message);
                     }
                     Err(error) => {
@@ -501,11 +369,11 @@ impl App {
                 }
                 self.accept_status(status);
             }
-            Msg::Outgoing(id, result) if id == self.outgoing_task.id => match result {
-                Ok(data) => self.outgoing = Some(data),
+            Msg::Outgoing(id, result) if id == self.changes.outgoing_task.id => match result {
+                Ok(data) => self.changes.outgoing = Some(data),
                 Err(e) => {
-                    self.outgoing = None;
-                    self.outgoing_error = Some(e);
+                    self.changes.outgoing = None;
+                    self.changes.outgoing_error = Some(e);
                 }
             },
             Msg::IntegrationPreview(id, result) if id == self.integration_task.id => {
@@ -522,69 +390,51 @@ impl App {
                 Ok(data) => self.branches.replace(data),
                 Err(e) => self.branches.error = Some(e),
             },
-            Msg::Status(id, result) if id == self.status_task.id => self.accept_status(result),
-            Msg::Page(id, result, done) => {
-                let active = self.history().id == id;
-                let hist = if self.graph.id == id {
-                    &mut self.graph
-                } else if let Some(h) = self.results.as_mut().filter(|h| h.id == id) {
-                    h
-                } else {
-                    return;
-                };
-                let first = hist.selected().is_none();
-                hist.waiting = false;
-                hist.done = done;
-                match result {
-                    Ok(rows) => hist.rows.extend(rows),
-                    Err(e) => hist.error = Some(e),
-                }
-                if first {
-                    if hist.search.is_some() && !done {
-                        hist.more();
-                    }
-                    hist.index = hist
-                        .rows
-                        .iter()
-                        .position(|r| r.commit.is_some())
-                        .unwrap_or(0);
-                    if active && self.view.is_history() {
-                        self.read_detail();
-                    }
-                }
+            Msg::Status(id, result) if id == self.changes.status_task.id => {
+                self.accept_status(result)
             }
-            Msg::Detail(id, result) if id == self.detail_task.id && self.view.is_history() => {
+            Msg::Page(id, result, done) => self.accept_page(id, result, done),
+            Msg::Detail(id, result)
+                if id == self.history.detail_task.id && self.view.is_history() =>
+            {
                 match result {
-                    Ok(d) if self.history().selected().is_some_and(|c| c.id == d.id) => {
-                        self.detail = Some(d);
+                    Ok(d)
+                        if self
+                            .history
+                            .active()
+                            .selected()
+                            .is_some_and(|c| c.id == d.id) =>
+                    {
+                        self.history.detail = Some(d);
                         if self.view == View::Files {
                             self.read_files();
                         }
                     }
                     Ok(_) => {}
-                    Err(e) => self.detail_error = Some(e),
+                    Err(e) => self.history.detail_error = Some(e),
                 }
             }
-            Msg::Files(id, result) if id == self.files_task.id && self.view == View::Files => {
+            Msg::Files(id, result) if id == self.files.task.id && self.view == View::Files => {
                 match result {
                     Ok(files) => {
-                        self.files = Some(files);
+                        self.files.entries = Some(files);
                         self.read_patch(false);
                     }
-                    Err(e) => self.preview_error = Some(e),
+                    Err(e) => self.preview.error = Some(e),
                 }
             }
             Msg::Patch(id, result)
-                if id == self.patch_task.id && matches!(self.view, View::Changes | View::Files) =>
+                if id == self.preview.task.id
+                    && matches!(self.view, View::Changes | View::Files) =>
             {
                 match result {
                     Ok(patch) => {
-                        if self.patch.is_none() {
-                            self.scroll = patch.match_line;
+                        if self.preview.patch.is_none() {
+                            self.preview.scroll = patch.match_line;
                         }
-                        self.patch = Some(patch);
+                        self.preview.patch = Some(patch);
                     }
-                    Err(e) => self.preview_error = Some(e),
+                    Err(e) => self.preview.error = Some(e),
                 }
             }
             _ => {}
@@ -592,14 +442,14 @@ impl App {
     }
     fn show(&mut self, view: View) {
         if self.view == View::Changes && view != View::Changes {
-            self.marked.clear();
+            self.changes.marked.clear();
             self.notice = None;
         }
-        if self.detail_due.take().is_some() && view == View::Files {
+        if self.history.detail_due.take().is_some() && view == View::Files {
             self.read_detail();
         }
-        self.files_task.invalidate();
-        self.patch_task.invalidate();
+        self.files.task.invalidate();
+        self.preview.task.invalidate();
         self.view = view;
         self.focus = Focus::List;
         match view {
@@ -621,9 +471,9 @@ impl App {
             .start(&self.repo, &self.tx, |r, j| r.branches(j), Msg::Branches);
     }
     fn refresh_history(&mut self) {
-        let query = self.history().search.clone();
-        self.graph = self.new_history(None);
-        self.results = query.map(|q| self.new_history(Some(q)));
+        let query = self.history.active().search.clone();
+        self.history.graph = self.new_history(None);
+        self.history.results = query.map(|q| self.new_history(Some(q)));
     }
     fn refresh(&mut self) {
         self.refresh_history();
@@ -651,370 +501,14 @@ impl App {
                 self.branches.select_after = target;
             }
             Err(e) if dialog.operation.show_error_popup() => {
-                self.popup = Some(Popup::ChangeError(format!("{e:#}")));
+                self.popup = Some(Popup::ChangeError(crate::error_message(e)));
             }
             Err(e) => {
-                dialog.error = Some(format!("{e:#}"));
+                dialog.error = Some(crate::error_message(e));
                 self.popup = Some(Popup::BranchAction(dialog));
             }
         }
         self.refresh();
-    }
-    pub fn actions(&self) -> Vec<Action> {
-        let mut actions = Vec::new();
-        let status = self.status.as_ref();
-        let rebase = status.and_then(|s| s.pending_rebase.as_ref());
-        if matches!(self.view, View::Branches | View::Changes)
-            && let Some(status) = status
-        {
-            let resolved = status
-                .files
-                .iter()
-                .all(|(side, _)| *side != Side::Conflicted);
-            if let Some(state) = rebase {
-                let mut add = |step| {
-                    actions.push(Action::Branch(BranchOp::RebaseStep(
-                        step,
-                        Box::new(state.clone()),
-                    )))
-                };
-                if resolved {
-                    add(RebaseAction::Continue);
-                }
-                if state.commit.is_some() {
-                    add(RebaseAction::Skip);
-                }
-                add(RebaseAction::Abort);
-            } else if let Some(merge) = &status.pending_merge {
-                if resolved {
-                    actions.push(Action::Branch(BranchOp::ContinueMerge(merge.clone())));
-                }
-                actions.push(Action::Branch(BranchOp::AbortMerge(merge.clone())));
-            } else if let Some(state) = &status.sequence {
-                use crate::recovery::Step;
-                for step in [Step::Continue, Step::Skip, Step::Abort] {
-                    if resolved || !matches!(step, Step::Continue) {
-                        actions.push(Action::Branch(BranchOp::Sequence(step, state.clone())));
-                    }
-                }
-            }
-        }
-        if self.view == View::Changes {
-            if self.working().is_some() {
-                actions.extend([
-                    Action::Index,
-                    Action::Mark,
-                    Action::Section,
-                    Action::EditFile,
-                ]);
-            }
-            if status.and_then(Status::operation_name).is_none() && self.has_staged() {
-                actions.push(Action::Commit);
-            }
-            actions.extend([Action::Outgoing, Action::Push, Action::Pull]);
-        }
-        if self.view == View::Branches {
-            let selected = self.branches.branch();
-            let can_switch = selected.is_some_and(|b| !b.current);
-            if can_switch {
-                actions.push(Action::CheckoutBranch);
-                if status.and_then(Status::operation_name).is_none()
-                    && let (Some(selected), Some(current)) = (selected, self.branches.current())
-                {
-                    for kind in [IntegrationKind::Merge, IntegrationKind::Rebase] {
-                        actions.push(Action::Branch(BranchOp::Integrate(Box::new(Integration {
-                            kind,
-                            selected: selected.clone(),
-                            current: current.clone(),
-                        }))));
-                    }
-                }
-            }
-            actions.push(Action::CreateBranch);
-            if can_switch {
-                actions.push(Action::DeleteBranch);
-            }
-            actions.push(Action::FindBranch);
-            if let Some(data) = &self.branches.data
-                && !data.remotes.is_empty()
-            {
-                let selected_remote = self.branches.selected_remote();
-                actions.push(Action::FetchBranches(selected_remote.cloned()));
-                actions.extend(
-                    data.remotes
-                        .iter()
-                        .filter(|r| selected_remote.is_none_or(|selected| selected == *r))
-                        .cloned()
-                        .map(Action::PublishBranch),
-                );
-            }
-        }
-        if self.view.is_history() {
-            actions.push(Action::Search);
-            if self.results.is_some() {
-                actions.push(Action::ClearSearch);
-            }
-            actions.extend([Action::Scope, Action::FetchBranches(None)]);
-            if self.view == View::History && self.history().selected().is_some() {
-                actions.push(Action::Metadata);
-            }
-            if self.view == View::Files
-                && let Some(d) = &self.detail
-                && d.parents.len() > 1
-            {
-                actions.extend(
-                    d.parents
-                        .iter()
-                        .cloned()
-                        .enumerate()
-                        .map(|(i, hash)| Action::Parent(i, hash)),
-                );
-            }
-        }
-        if matches!(self.view, View::Changes | View::Files)
-            && self.patch.as_ref().is_some_and(|p| p.truncated)
-        {
-            actions.push(Action::More);
-        }
-        actions.extend([Action::Refresh, Action::Quit]);
-        actions
-    }
-    fn branch_dialog(&mut self, operation: BranchOp) {
-        self.popup = Some(Popup::BranchAction(BranchDialog::new(operation)));
-    }
-    fn act(&mut self, action: Action) {
-        match action {
-            Action::EditFile => {
-                if let Some((_, file)) = self.working() {
-                    self.pending_editor = Some(file.path.clone());
-                } else {
-                    self.notice = Some("Select a file to edit".into());
-                }
-            }
-            Action::Index => self.stage_selection(),
-            Action::Mark => self.toggle_mark(),
-            Action::Section => self.switch_section(),
-            Action::Commit => {
-                if let Some(name) = self.status.as_ref().and_then(Status::operation_name) {
-                    self.notice = Some(format!(
-                        "Use F1 → Continue {name} to commit the staged resolution."
-                    ));
-                } else if self.has_staged() {
-                    self.popup = Some(Popup::Commit(Draft::default()));
-                } else {
-                    self.notice = Some("Stage files before committing".into());
-                }
-            }
-            Action::Push => {
-                if let Some(target) = self.outgoing.as_ref().and_then(|o| o.target.clone()) {
-                    self.branch_dialog(BranchOp::Push(target));
-                } else {
-                    self.notice = Some("Review a push destination in Unpushed first.".into());
-                }
-            }
-            Action::Pull => {
-                if let Some(source) = self.status.as_ref().and_then(|s| s.pull_source.clone()) {
-                    self.branch_dialog(BranchOp::Pull(source));
-                } else {
-                    self.notice = Some(
-                        "Pull requires a configured upstream. Refresh Changes to review it.".into(),
-                    );
-                }
-            }
-            Action::Outgoing => self.popup = Some(Popup::Outgoing(0)),
-            Action::PublishBranch(remote) => {
-                let op = BranchOp::Publish {
-                    base: self.branches.branch().cloned(),
-                    remote,
-                    name: String::new(),
-                };
-                self.branch_dialog(op);
-            }
-            Action::FindBranch => {
-                self.popup = Some(Popup::BranchFilter {
-                    previous: self.branches.filter.value.clone(),
-                });
-            }
-            Action::CreateBranch => {
-                let base = self.branches.branch().cloned();
-                self.branch_dialog(BranchOp::Create {
-                    unborn: base.is_none() && self.status.as_ref().is_some_and(|s| s.unborn),
-                    base,
-                    name: String::new(),
-                });
-            }
-            Action::CheckoutBranch => {
-                if let Some(b) = self.branches.branch() {
-                    self.branch_dialog(self.branches.checkout(b.clone()));
-                }
-            }
-            Action::Branch(operation) => {
-                if let BranchOp::Integrate(op) = &operation {
-                    let preview = op.clone();
-                    self.integration_task.start(
-                        &self.repo,
-                        &self.tx,
-                        move |r, j| preview.preview(&r, j),
-                        Msg::IntegrationPreview,
-                    );
-                }
-                self.branch_dialog(operation);
-            }
-            Action::DeleteBranch => {
-                if let Some(b) = self.branches.branch() {
-                    self.branch_dialog(BranchOp::Remove(b.clone()));
-                }
-            }
-            Action::FetchBranches(remote) => self.branch_dialog(BranchOp::Fetch(remote)),
-            Action::Search => self.popup = Some(Popup::Search(Form::new())),
-            Action::ClearSearch => {
-                self.results = None;
-                self.show(View::History);
-            }
-            Action::Scope => {
-                self.all = !self.all;
-                self.results = None;
-                self.graph = self.new_history(None);
-                self.show(View::History);
-            }
-            Action::Metadata => {
-                self.focus = Focus::Preview;
-            }
-            Action::Parent(i, hash) => {
-                if self.detail.as_ref().and_then(|d| d.parents.get(i)) != Some(&hash) {
-                    return;
-                }
-                self.parent = i;
-                self.focus = Focus::List;
-                self.read_files();
-            }
-            Action::More => {
-                self.limit = self.limit.saturating_mul(2);
-                self.read_patch(true);
-            }
-            Action::Refresh => self.refresh(),
-            Action::Quit => self.quit = true,
-        }
-    }
-    fn back(&mut self) {
-        match (self.focus, self.view) {
-            (Focus::Preview, _) => self.focus = Focus::List,
-            (Focus::List, View::Changes) => {
-                if let Some((_, file)) = self.working()
-                    && let Some(dir) = self
-                        .expanded_dirs
-                        .iter()
-                        .find(|dir| file.path.starts_with(dir))
-                        .cloned()
-                {
-                    self.expanded_dirs.remove(&dir);
-                    self.read_status();
-                }
-            }
-            (Focus::List, View::Files) => self.show(View::History),
-            (Focus::List, View::History) if self.results.is_some() => self.act(Action::ClearSearch),
-            (Focus::List, View::Branches) if !self.branches.filter.value.is_empty() => {
-                self.branches.filter = Default::default();
-                self.branches.filter_changed();
-            }
-            (Focus::List, View::Branches) => self.branches.parent(),
-            (Focus::List, _) => {}
-        }
-    }
-    fn has_selection(&self) -> bool {
-        match self.view {
-            View::Changes => self.working().is_some(),
-            View::History => self.history().selected().is_some(),
-            View::Files => self.current_file().is_some(),
-            View::Branches => self.branches.branch().is_some(),
-        }
-    }
-    fn expand_directory(&mut self) -> bool {
-        if self.view == View::Changes
-            && let Some((_, file)) = self.working()
-            && file.untracked_directory()
-        {
-            self.expanded_dirs.insert(file.path.clone());
-            self.read_status();
-            return true;
-        }
-        false
-    }
-    fn open(&mut self) {
-        if self.expand_directory() {
-            return;
-        }
-        if self.view == View::Branches
-            && self.branches.error.is_none()
-            && self.branches.toggle_folder()
-        {
-            return;
-        }
-        if !self.has_selection() {
-            return;
-        }
-        if self.view == View::Branches {
-            self.popup = Some(Popup::Actions(self.actions(), 0));
-        } else if self.view == View::History {
-            self.show(View::Files);
-            if self
-                .history()
-                .search
-                .as_ref()
-                .is_some_and(|q| q.changes && !q.term.is_empty())
-            {
-                self.focus = Focus::Preview;
-            }
-        } else {
-            self.focus = Focus::Preview;
-        }
-    }
-    fn move_by(&mut self, delta: isize) {
-        if self.focus == Focus::Preview {
-            let count = if self.view == View::History {
-                self.detail.as_ref().map_or(0, |d| d.text.len())
-            } else {
-                self.patch.as_ref().map_or(0, |p| p.lines.len())
-            };
-            self.scroll = shifted(self.scroll, delta, count);
-            return;
-        }
-        match self.view {
-            View::Branches => self.branches.move_by(delta),
-            View::History => {
-                let index = self.history().index;
-                self.history_mut().select(delta);
-                if self.history().index != index {
-                    self.detail = None;
-                    self.detail_error = None;
-                    self.detail_task.invalidate();
-                    self.detail_due =
-                        Some(std::time::Instant::now() + std::time::Duration::from_millis(75));
-                }
-            }
-            View::Changes | View::Files => {
-                let old_side = self.working().map(|(s, _)| *s);
-                let (index, count) = if self.view == View::Changes {
-                    (
-                        &mut self.index,
-                        self.status.as_ref().map_or(0, |s| s.files.len()),
-                    )
-                } else {
-                    (
-                        &mut self.file_index,
-                        self.files.as_ref().map_or(0, Vec::len),
-                    )
-                };
-                let new = shifted(*index, delta, count);
-                if new != *index {
-                    *index = new;
-                    if self.view == View::Changes && old_side != self.working().map(|(s, _)| *s) {
-                        self.marked.clear();
-                    }
-                    self.read_patch(false);
-                }
-            }
-        }
     }
     pub fn paste(&mut self, value: &str) {
         self.solo_shift = None;
@@ -1033,232 +527,6 @@ impl App {
                     self.key(KeyEvent::from(KeyCode::Char(c)), false);
                 }
             }
-            _ => {}
-        }
-    }
-    pub fn key(&mut self, key: KeyEvent, panes_side_by_side: bool) {
-        use KeyCode::*;
-        if let Modifier(m @ (ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift)) = key.code {
-            match key.kind {
-                KeyEventKind::Press
-                    if self.solo_shift.is_none()
-                        && key.modifiers.difference(KeyModifiers::SHIFT).is_empty() =>
-                {
-                    self.solo_shift = Some(m)
-                }
-                KeyEventKind::Release => {
-                    if self.solo_shift.take() == Some(m)
-                        && self.popup.is_none()
-                        && self.view == View::Changes
-                    {
-                        self.act(Action::Section);
-                    }
-                }
-                _ => self.solo_shift = None,
-            }
-            return;
-        }
-        if key.kind == KeyEventKind::Release {
-            return;
-        }
-        self.solo_shift = None;
-        if key.kind == KeyEventKind::Repeat
-            && !matches!(
-                key.code,
-                Up | Down | Left | Right | PageUp | PageDown | Backspace | Delete
-            )
-            && (self.popup.is_none() || !matches!(key.code, Char(_)))
-        {
-            return;
-        }
-        if key.modifiers == KeyModifiers::CONTROL && key.code == Char('c') {
-            match self.popup.take() {
-                Some(Popup::Commit(draft)) if !draft.message.value.is_empty() => {
-                    self.popup = Some(Popup::DiscardDraft { draft, quit: true });
-                }
-                Some(popup @ Popup::DiscardDraft { .. }) => self.popup = Some(popup),
-                _ => self.quit = true,
-            }
-            return;
-        }
-        if matches!(key.code, Char(_)) && !key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
-        {
-            return;
-        }
-        if let Some(popup) = self.popup.take() {
-            match popup {
-                Popup::StageWarning(files, warning) => match key.code {
-                    Enter => self.update_index(Side::Conflicted, files, true),
-                    Esc => {}
-                    _ => self.popup = Some(Popup::StageWarning(files, warning)),
-                },
-                Popup::DiscardDraft { draft, quit } => match key.code {
-                    Enter => self.quit = quit,
-                    Esc => self.popup = Some(Popup::Commit(draft)),
-                    _ => self.popup = Some(Popup::DiscardDraft { draft, quit }),
-                },
-                Popup::Commit(mut draft) => match key.code {
-                    Esc if !draft.message.value.is_empty() => {
-                        self.popup = Some(Popup::DiscardDraft { draft, quit: false })
-                    }
-                    Esc => {}
-                    Enter if !draft.message.value.trim().is_empty() => {
-                        self.pending_change = Some(draft)
-                    }
-                    code => {
-                        if code == Enter {
-                            draft.error = Some("Enter a commit message".into());
-                        } else if code == F(3) {
-                            draft.message.insert("\n");
-                        } else {
-                            draft.message.key(code);
-                        }
-                        self.popup = Some(Popup::Commit(draft));
-                    }
-                },
-                Popup::ChangeError(message) => {
-                    if !matches!(key.code, Enter | Esc) {
-                        self.popup = Some(Popup::ChangeError(message));
-                    }
-                }
-                Popup::Outgoing(i) => self.outgoing_key(i, key.code),
-                Popup::Actions(actions, i) => match key.code {
-                    Esc | F(1) => {}
-                    Enter => self.act(actions[i].clone()),
-                    code => {
-                        let delta = match code {
-                            Up => -1,
-                            Down => 1,
-                            _ => 0,
-                        };
-                        let new = shifted(i, delta, actions.len());
-                        self.popup = Some(Popup::Actions(actions, new));
-                    }
-                },
-                Popup::BranchFilter { previous } => match key.code {
-                    Esc => {
-                        self.branches.filter = previous.into();
-                        self.branches.filter_changed();
-                    }
-                    Enter => {}
-                    code => {
-                        self.branches.filter.key(code);
-                        self.branches.filter_changed();
-                        self.popup = Some(Popup::BranchFilter { previous });
-                    }
-                },
-                Popup::BranchAction(mut dialog) => match key.code {
-                    Esc => self.integration_task.invalidate(),
-                    Enter
-                        if matches!(dialog.operation, BranchOp::Integrate(_))
-                            && dialog.preview.is_none() =>
-                    {
-                        self.popup = Some(Popup::BranchAction(dialog));
-                    }
-                    Enter => {
-                        if let Err(message) = dialog.apply_input() {
-                            dialog.error = Some(message.into());
-                            self.popup = Some(Popup::BranchAction(dialog));
-                        } else {
-                            self.pending_branch = Some(dialog);
-                        }
-                    }
-                    code => {
-                        if let Some(value) = &mut dialog.input {
-                            value.key(code);
-                        }
-                        self.popup = Some(Popup::BranchAction(dialog));
-                    }
-                },
-                Popup::Search(mut form) => match key.code {
-                    Esc => {}
-                    Enter => {
-                        if let Some(query) = form.query(&self.repo) {
-                            self.results = Some(self.new_history(Some(query)));
-                            self.show(View::History);
-                        } else {
-                            self.popup = Some(Popup::Search(form));
-                        }
-                    }
-                    code => {
-                        form.key(code);
-                        self.popup = Some(Popup::Search(form));
-                    }
-                },
-            }
-            return;
-        }
-        if matches!(key.code, Char(_)) && !key.modifiers.is_empty() {
-            return;
-        }
-        self.notice = None;
-        match key.code {
-            Char('v') if key.modifiers.is_empty() => {
-                self.console_open = !self.console_open;
-                self.console_anchor = None;
-                self.console_offset = 0;
-                self.repo
-                    .console
-                    .listen(self.console_open.then(|| self.tx.clone()));
-            }
-            End if self.console_open => {
-                self.console_anchor = None;
-                self.console_offset = 0;
-            }
-            PageUp | PageDown
-                if self.console_open && key.modifiers.contains(KeyModifiers::SHIFT) =>
-            {
-                if key.code == PageUp {
-                    self.console_anchor
-                        .get_or_insert_with(|| self.repo.console.end());
-                    self.console_offset = self.console_offset.saturating_add(5);
-                } else {
-                    self.console_offset = self.console_offset.saturating_sub(5);
-                    if self.console_offset == 0 {
-                        self.console_anchor = None;
-                    }
-                }
-            }
-            Char(' ') if self.view == View::Changes => self.act(Action::Index),
-            Char('e') if self.view == View::Changes && key.modifiers.is_empty() => {
-                self.act(Action::EditFile)
-            }
-            Char('x') if self.view == View::Changes => self.act(Action::Mark),
-            F(4) if self.view == View::Changes => self.act(Action::Section),
-            Char('c') if self.view == View::Changes => self.act(Action::Commit),
-            Char('p') if self.view == View::Changes => self.act(Action::Push),
-            Char('s') if self.view == View::Changes => self.act(Action::Pull),
-            Tab | BackTab => {
-                let tabs = [View::Changes, View::History, View::Branches];
-                let step = if key.code == BackTab {
-                    tabs.len() - 1
-                } else {
-                    1
-                };
-                self.show(tabs[(self.view.tab() + step) % tabs.len()]);
-            }
-            Char('n') if self.view == View::Branches => self.act(Action::CreateBranch),
-            Char('s' | '/') if self.view == View::Branches => self.act(Action::FindBranch),
-            F(1) => self.popup = Some(Popup::Actions(self.actions(), 0)),
-            Char('s' | '/') if self.view.is_history() => self.act(Action::Search),
-            Char('q') => self.quit = true,
-            Esc => self.back(),
-            Left | Right
-                if self.focus == Focus::Preview && key.modifiers.contains(KeyModifiers::SHIFT) =>
-            {
-                self.pan = self
-                    .pan
-                    .saturating_add_signed(if key.code == Right { 8 } else { -8 });
-            }
-            Left if panes_side_by_side => self.focus = Focus::List,
-            Right if panes_side_by_side && self.view != View::Branches && self.has_selection() => {
-                self.focus = Focus::Preview
-            }
-            Enter => self.open(),
-            Up => self.move_by(-1),
-            Down => self.move_by(1),
-            PageUp => self.move_by(-12),
-            PageDown => self.move_by(12),
             _ => {}
         }
     }

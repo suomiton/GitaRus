@@ -5,13 +5,13 @@ use crossterm::event::{KeyEventKind, ModifierKeyCode};
 
 fn space(app: &mut App, rx: &Receiver<Msg>) {
     key(app, Char(' '));
-    assert!(app.index_busy);
-    until(app, rx, |a| !a.index_busy);
+    assert!(app.changes.index_busy);
+    until(app, rx, |a| !a.changes.index_busy);
     assert!(!matches!(app.popup, Some(Popup::ChangeError(_))));
 }
 
 fn apply_change(app: &mut App) {
-    let op = app.pending_change.take().unwrap();
+    let op = app.changes.pending_commit.take().unwrap();
     let result = op.commit(&app.repo);
     app.finish_change(op, result);
 }
@@ -34,7 +34,7 @@ fn mark_stage_switch_unstage_and_commit_only_the_index() {
         f.write(file, "first\n");
     }
     let (mut app, rx) = f.app();
-    until(&mut app, &rx, |a| a.status.is_some());
+    until(&mut app, &rx, |a| a.changes.status.is_some());
     key(&mut app, Char('c'));
     assert!(app.popup.is_none());
     key(&mut app, Char('x'));
@@ -45,11 +45,11 @@ fn mark_stage_switch_unstage_and_commit_only_the_index() {
     assert!(screen(&app, 120).contains("2 marked"));
     space(&mut app, &rx);
     assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "a\nc[*]");
-    assert!(app.marked.is_empty());
-    assert_eq!(app.working().unwrap().1.path, Path::new("b"));
+    assert!(app.changes.marked.is_empty());
+    assert_eq!(app.changes.selected().unwrap().1.path, Path::new("b"));
     shift(&mut app, KeyEventKind::Press);
     shift(&mut app, KeyEventKind::Release);
-    assert_eq!(app.working().unwrap().0, Side::Staged);
+    assert_eq!(app.changes.selected().unwrap().0, Side::Staged);
     key(&mut app, Char('x'));
     key(&mut app, Down);
     key(&mut app, Char('x'));
@@ -63,17 +63,17 @@ fn mark_stage_switch_unstage_and_commit_only_the_index() {
     let name = f.git(&["ls-files"]);
     f.write(&name, "later\n");
     key(&mut app, F(4));
-    let before = app.index;
+    let before = app.changes.index;
     shift(&mut app, KeyEventKind::Press);
     key(&mut app, Char('X'));
     shift(&mut app, KeyEventKind::Release);
-    assert_eq!(app.index, before);
+    assert_eq!(app.changes.index, before);
     key(&mut app, Char('c'));
     app.paste("discard draft");
     key(&mut app, Esc);
     assert!(matches!(app.popup, Some(Popup::DiscardDraft { .. })));
     key(&mut app, Enter);
-    assert!(app.pending_change.is_none() && app.popup.is_none());
+    assert!(app.changes.pending_commit.is_none() && app.popup.is_none());
     key(&mut app, Char('c'));
     key(&mut app, Enter);
     assert!(matches!(&app.popup, Some(Popup::Commit(d)) if d.error.is_some()));
@@ -87,7 +87,10 @@ fn mark_stage_switch_unstage_and_commit_only_the_index() {
     assert_eq!(f.git(&["show", &format!("HEAD:{name}")]), "first");
     assert_eq!(fs::read_to_string(f.root().join(name)).unwrap(), "later\n");
     until(&mut app, &rx, |a| {
-        a.outgoing.as_ref().is_some_and(|o| o.commits.len() == 1)
+        a.changes
+            .outgoing
+            .as_ref()
+            .is_some_and(|o| o.commits.len() == 1)
     });
     assert!(screen(&app, 120).contains("Stage a file"));
 }
@@ -107,15 +110,24 @@ fn first_push_then_pull_with_rebase_preserves_untracked_and_blocks_dirty_files()
     remote(&f, storage.path(), "origin");
     let (mut app, rx) = f.app();
     until(&mut app, &rx, |a| {
-        a.outgoing.as_ref().is_some_and(|o| o.commits.len() == 1)
+        a.changes
+            .outgoing
+            .as_ref()
+            .is_some_and(|o| o.commits.len() == 1)
     });
     key(&mut app, Char('p'));
     assert!(app.pending_branch.is_none());
     apply_branch(&mut app);
     assert_eq!(f.git(&["rev-parse", "--abbrev-ref", "@{u}"]), "origin/main");
     until(&mut app, &rx, |a| {
-        a.outgoing.as_ref().is_some_and(|o| o.commits.is_empty())
-            && a.status.as_ref().is_some_and(|s| s.pull_source.is_some())
+        a.changes
+            .outgoing
+            .as_ref()
+            .is_some_and(|o| o.commits.is_empty())
+            && a.changes
+                .status
+                .as_ref()
+                .is_some_and(|s| s.pull_source.is_some())
     });
     assert!(screen(&app, 120).contains("No unpushed commits"));
 
@@ -161,7 +173,7 @@ fn first_push_then_pull_with_rebase_preserves_untracked_and_blocks_dirty_files()
     f.write("local", "local");
     f.git(&["add", "local"]);
     f.git(&["commit", "-qm", "Local"]);
-    until(&mut app, &rx, |a| a.outgoing.is_some());
+    until(&mut app, &rx, |a| a.changes.outgoing.is_some());
     key(&mut app, Char('p'));
     assert!(app.pending_branch.is_none());
     apply_branch(&mut app);
@@ -226,7 +238,7 @@ fn failed_commit_keeps_the_message_and_staged_files() {
     f.git(&["config", "commit.gpgSign", "true"]);
     f.git(&["config", "gpg.program", "missing-signing-program-for-test"]);
     let (mut app, rx) = f.app();
-    until(&mut app, &rx, |a| a.status.is_some());
+    until(&mut app, &rx, |a| a.changes.status.is_some());
     key(&mut app, Char('c'));
     app.paste("Keep this draft");
     key(&mut app, Enter);
@@ -272,10 +284,10 @@ fn edit_targets_the_highlighted_working_copy_from_the_list_and_preview() {
     f.git(&["mv", "first", "renamed file"]);
     f.write("second", "unstaged");
     let (mut app, rx) = f.app();
-    until(&mut app, &rx, |a| a.status.is_some());
+    until(&mut app, &rx, |a| a.changes.status.is_some());
     key(&mut app, Char('e'));
     assert_eq!(
-        app.pending_editor.take().unwrap(),
+        app.changes.pending_editor.take().unwrap(),
         Path::new("renamed file")
     );
     key(&mut app, Char('x'));
@@ -283,10 +295,13 @@ fn edit_targets_the_highlighted_working_copy_from_the_list_and_preview() {
     key(&mut app, Enter);
     assert!(app.focus == Focus::Preview);
     choose_action(&mut app, |a| matches!(a, Action::EditFile));
-    assert_eq!(app.pending_editor.take().unwrap(), Path::new("second"));
+    assert_eq!(
+        app.changes.pending_editor.take().unwrap(),
+        Path::new("second")
+    );
     key(&mut app, Tab);
     key(&mut app, Char('e'));
-    assert!(app.pending_editor.is_none());
+    assert!(app.changes.pending_editor.is_none());
     assert!(!app.actions().iter().any(|a| matches!(a, Action::EditFile)));
 }
 
@@ -297,9 +312,9 @@ fn editing_a_missing_working_copy_reports_its_path_and_keeps_it_deleted() {
     f.commit_all("Base");
     fs::remove_file(f.root().join("removed")).unwrap();
     let (mut app, rx) = f.app();
-    until(&mut app, &rx, |a| a.status.is_some());
+    until(&mut app, &rx, |a| a.changes.status.is_some());
     key(&mut app, Char('e'));
-    let path = app.pending_editor.take().unwrap();
+    let path = app.changes.pending_editor.take().unwrap();
     let error = crate::editor::open(&app.repo, &path).unwrap_err();
     assert!(error.to_string().contains("working copy of removed"));
     assert!(!f.root().join(path).exists());
@@ -315,11 +330,16 @@ fn push_requires_a_loaded_target_and_unmodified_shortcut() {
     let (mut app, rx) = f.app();
     key(&mut app, Char('p'));
     assert!(app.popup.is_none() && app.pending_branch.is_none());
-    until(&mut app, &rx, |a| a.outgoing.is_some());
+    until(&mut app, &rx, |a| a.changes.outgoing.is_some());
     for modifier in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
         for c in ['p', 's', 'x', 'q', ' '] {
             app.key(KeyEvent::new(Char(c), modifier), true);
-            assert!(app.popup.is_none() && !app.quit && !app.index_busy && app.marked.is_empty());
+            assert!(
+                app.popup.is_none()
+                    && !app.quit
+                    && !app.changes.index_busy
+                    && app.changes.marked.is_empty()
+            );
         }
     }
     key(&mut app, Char('p'));
@@ -344,11 +364,11 @@ fn untracked_folders_expand_on_demand_for_individual_staging() {
     f.write("folder/first", "one");
     f.write("folder/second", "two");
     let (mut app, rx) = f.app();
-    until(&mut app, &rx, |a| a.status.is_some());
-    assert!(app.working().unwrap().1.untracked_directory());
+    until(&mut app, &rx, |a| a.changes.status.is_some());
+    assert!(app.changes.selected().unwrap().1.untracked_directory());
     key(&mut app, Enter);
     until(&mut app, &rx, |a| {
-        a.status.as_ref().unwrap().files.len() == 2
+        a.changes.status.as_ref().unwrap().files.len() == 2
     });
     space(&mut app, &rx);
     assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "folder/first");

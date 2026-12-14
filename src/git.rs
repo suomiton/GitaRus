@@ -30,6 +30,10 @@ pub fn label(input: &str) -> String {
         .collect()
 }
 
+pub fn trim_lf(bytes: &[u8]) -> &[u8] {
+    bytes.strip_suffix(b"\n").unwrap_or(bytes)
+}
+
 fn string(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -291,14 +295,14 @@ impl Repo {
         let out = Job::default()
             .bytes(cmd)
             .map_err(|e| anyhow::anyhow!("Open GitaRus inside a Git working tree. {e:#}"))?;
-        let root = out.strip_suffix(b"\n").unwrap_or(&out);
+        let root = crate::git::trim_lf(&out);
         let root = path(root);
         let mut location = GitCommand::new(&console);
         location
             .current_dir(&root)
             .args(["rev-parse", "--absolute-git-dir"]);
         let file = Job::default().bytes(location)?;
-        let git_dir = path(file.strip_suffix(b"\n").unwrap_or(&file));
+        let git_dir = path(crate::git::trim_lf(&file));
         Ok(Self {
             root,
             console,
@@ -366,14 +370,14 @@ impl Repo {
             let mut cmd = self.cmd(&["config", "--default", "", "--get"]);
             cmd.arg(key);
             let name = job.bytes(cmd)?;
-            let name = name.strip_suffix(b"\n").unwrap_or(&name);
+            let name = crate::git::trim_lf(&name);
             if status.tracking.is_some() && !name.is_empty() {
                 let mut reference = OsString::from("refs/heads/");
                 reference.push(&branch);
                 let mut query = self.cmd(&["for-each-ref", "--format=%(upstream:remoteref)"]);
                 query.arg(reference);
                 let upstream = job.bytes(query)?;
-                let upstream = upstream.strip_suffix(b"\n").unwrap_or(&upstream);
+                let upstream = crate::git::trim_lf(&upstream);
                 if !upstream.is_empty() {
                     status.pull_source = Some(crate::changes::PullSource {
                         local: branch,

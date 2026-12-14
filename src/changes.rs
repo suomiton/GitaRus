@@ -150,7 +150,7 @@ impl Repo {
     pub fn outgoing(&self, job: &Job, limit: usize) -> Result<Outgoing> {
         let mut outgoing = Outgoing::default();
         let head = job.bytes_with_codes(self.cmd(&["symbolic-ref", "-q", "HEAD"]), &[0, 1])?;
-        let head = head.strip_suffix(b"\n").unwrap_or(&head);
+        let head = crate::git::trim_lf(&head);
         if head.is_empty() {
             outgoing.note = Some("Detached HEAD".into());
             return Ok(outgoing);
@@ -160,7 +160,7 @@ impl Repo {
             "--format=%(refname)%00%(push)%00%(push:remotename)%00%(push:remoteref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)"]);
         cmd.arg(&local);
         let info = job.bytes(cmd)?;
-        let record = info.strip_suffix(b"\n").unwrap_or(&info);
+        let record = crate::git::trim_lf(&info);
         let fields: Vec<_> = record.split(|&b| b == 0).collect();
         if fields[0] != head {
             outgoing.note = Some("No commits yet".into());

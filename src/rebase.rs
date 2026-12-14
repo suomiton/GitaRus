@@ -96,7 +96,7 @@ impl Repo {
             return Ok(None);
         };
         let branch = fs::read(dir.join("head-name"))?;
-        let branch = path(branch.strip_suffix(b"\n").unwrap_or(&branch)).into_os_string();
+        let branch = path(crate::git::trim_lf(&branch)).into_os_string();
         let head = job.bytes(self.cmd(&["rev-parse", "--verify", "HEAD"]))?;
         let stopped = job.bytes_with_codes(
             self.cmd(&["rev-parse", "--verify", "--quiet", "REBASE_HEAD"]),

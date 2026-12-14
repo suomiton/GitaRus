@@ -1,4 +1,5 @@
 use crate::app::{App, Focus, Msg, Popup, View};
+use crate::branches::BranchOp;
 use crate::git::{Comparison, PREVIEW_BYTES, Repo, Search, Side, Source};
 use crate::process::Job;
 use crate::ui;
@@ -131,12 +132,12 @@ fn nested_launch_and_partially_staged_literal_path() {
     f.write(name, "working copy\n");
     let (tx, rx) = mpsc::channel();
     let mut app = App::new(Repo::discover(&f.root().join("nested")).unwrap(), tx);
-    until(&mut app, &rx, |a| a.patch.is_some());
+    until(&mut app, &rx, |a| a.preview.patch.is_some());
     let first = screen(&app, 120);
     assert!(first.contains("Staged  1") && first.contains("Unstaged  1"));
     assert!(first.contains("+in index") && !first.contains("+working copy"));
     key(&mut app, Down);
-    until(&mut app, &rx, |a| a.patch.is_some());
+    until(&mut app, &rx, |a| a.preview.patch.is_some());
     assert!(screen(&app, 120).contains("+working copy"));
     app.key(KeyEvent::from(Right), ui::panes_side_by_side(48));
     assert!(app.view == View::Changes && app.focus == Focus::List);
@@ -151,7 +152,8 @@ fn nested_launch_and_partially_staged_literal_path() {
     key(&mut app, Left);
     assert!(app.view == View::Changes && app.focus == Focus::List);
     assert!(
-        app.working()
+        app.changes
+            .selected()
             .is_some_and(|(side, _)| *side == Side::Unstaged)
     );
 }
@@ -257,16 +259,22 @@ fn review_merge_parents_and_return_from_search_with_escape() {
     key(&mut app, Left);
     assert!(app.view == View::Changes && app.focus == Focus::List);
     key(&mut app, Tab);
-    until(&mut app, &rx, |a| a.detail.is_some());
-    assert_eq!(app.detail.as_ref().unwrap().parents.len(), 2);
+    until(&mut app, &rx, |a| a.history.detail.is_some());
+    assert_eq!(app.history.detail.as_ref().unwrap().parents.len(), 2);
     assert!(screen(&app, 120).contains("Parent 2"));
-    assert!(app.history().rows.iter().any(|r| r.lane.contains('\\')));
+    assert!(
+        app.history
+            .active()
+            .rows
+            .iter()
+            .any(|r| r.lane.contains('\\'))
+    );
     key(&mut app, Right);
     assert!(app.view == View::History && app.focus == Focus::Preview);
     key(&mut app, Right);
     assert!(app.view == View::History && app.focus == Focus::Preview);
     key(&mut app, Enter);
-    until(&mut app, &rx, |a| a.patch.is_some());
+    until(&mut app, &rx, |a| a.preview.patch.is_some());
     assert_eq!(app.current_file().unwrap().path, Path::new("settings"));
     key(&mut app, F(1));
     for _ in 0..app.actions().len() {
@@ -277,40 +285,40 @@ fn review_merge_parents_and_return_from_search_with_escape() {
     }
     assert!(screen(&app, 120).contains("▸ Compare with parent 2"));
     key(&mut app, Enter);
-    until(&mut app, &rx, |a| a.patch.is_some());
+    until(&mut app, &rx, |a| a.preview.patch.is_some());
     assert_eq!(app.current_file().unwrap().path, Path::new("help"));
     key(&mut app, Left);
     assert!(app.view == View::Files && app.focus == Focus::List);
     key(&mut app, Esc);
     key(&mut app, Down);
-    let before = app.history().selected().unwrap().id.clone();
+    let before = app.history.active().selected().unwrap().id.clone();
     key(&mut app, Char('s'));
     for c in "timeout = 30".chars() {
         key(&mut app, Char(c));
     }
     key(&mut app, Enter);
     until(&mut app, &rx, |a| {
-        a.results.as_ref().is_some_and(|h| h.done)
+        a.history.results.as_ref().is_some_and(|h| h.done)
     });
-    if app.history().selected().unwrap().id != edited {
+    if app.history.active().selected().unwrap().id != edited {
         key(&mut app, Down);
     }
-    assert_eq!(app.history().selected().unwrap().id, edited);
+    assert_eq!(app.history.active().selected().unwrap().id, edited);
     key(&mut app, Enter);
-    until(&mut app, &rx, |a| a.patch.is_some());
+    until(&mut app, &rx, |a| a.preview.patch.is_some());
     assert_eq!(app.current_file().unwrap().path, Path::new("settings"));
-    let patch = app.patch.as_ref().unwrap();
+    let patch = app.preview.patch.as_ref().unwrap();
     assert!(patch.lines[patch.match_line].starts_with("@@"));
     assert!(screen(&app, 120).contains("+timeout = 30"));
     key(&mut app, Left);
     assert!(app.view == View::Files && app.focus == Focus::List);
     key(&mut app, Esc);
     key(&mut app, Left);
-    assert!(app.view == View::History && app.results.is_some());
-    assert_eq!(app.history().selected().unwrap().id, edited);
+    assert!(app.view == View::History && app.history.results.is_some());
+    assert_eq!(app.history.active().selected().unwrap().id, edited);
     key(&mut app, Esc);
-    assert!(app.results.is_none() && app.focus == Focus::List);
-    assert_eq!(app.history().selected().unwrap().id, before);
+    assert!(app.history.results.is_none() && app.focus == Focus::List);
+    assert_eq!(app.history.active().selected().unwrap().id, before);
 }
 
 #[test]
@@ -377,22 +385,22 @@ fn paged_history_and_search_beyond_first_page() {
     f.git(&["update-ref", "refs/heads/main", &parent]);
     let (mut app, rx) = f.app();
     key(&mut app, Tab);
-    until(&mut app, &rx, |a| a.history().selected().is_some());
-    assert!(!app.history().done && app.history().rows.len() < 101);
+    until(&mut app, &rx, |a| a.history.active().selected().is_some());
+    assert!(!app.history.active().done && app.history.active().rows.len() < 101);
     key(&mut app, Char('/'));
     for ch in "historical-marker".chars() {
         key(&mut app, Char(ch));
     }
     key(&mut app, Enter);
-    until(&mut app, &rx, |a| a.history().done);
-    assert_eq!(app.history().selected().unwrap().id, first);
+    until(&mut app, &rx, |a| a.history.active().done);
+    assert_eq!(app.history.active().selected().unwrap().id, first);
     key(&mut app, Esc);
-    assert_eq!(app.history().selected().unwrap().id, parent);
+    assert_eq!(app.history.active().selected().unwrap().id, parent);
     for _ in 0..6 {
         key(&mut app, PageDown);
     }
-    until(&mut app, &rx, |a| a.history().done);
-    assert_eq!(app.history().rows.len(), 101);
+    until(&mut app, &rx, |a| a.history.active().done);
+    assert_eq!(app.history.active().rows.len(), 101);
 }
 
 #[test]
@@ -420,9 +428,9 @@ fn conflicting_path_has_one_review_entry() {
     assert_eq!(*side, Side::Conflicted);
     assert_eq!(path.status, "UU");
     let (mut app, rx) = f.app();
-    until(&mut app, &rx, |a| a.status.is_some());
+    until(&mut app, &rx, |a| a.changes.status.is_some());
     key(&mut app, KeyCode::Char(' '));
-    until(&mut app, &rx, |a| !a.index_busy);
+    until(&mut app, &rx, |a| !a.changes.index_busy);
     assert!(matches!(app.popup, Some(Popup::StageWarning(..))));
     key(&mut app, KeyCode::Esc);
     assert!(!f.git(&["ls-files", "-u"]).is_empty());
@@ -470,7 +478,7 @@ fn branch_tab_create_checkout_delete_and_header() {
     let (mut app, rx) = f.app();
     key(&mut app, BackTab);
     until(&mut app, &rx, |a| {
-        a.branches.data.is_some() && a.status.is_some()
+        a.branches.data.is_some() && a.changes.status.is_some()
     });
     assert!(app.view == View::Branches);
     let rendered = screen(&app, 120);
@@ -489,7 +497,10 @@ fn branch_tab_create_checkout_delete_and_header() {
     key(&mut app, Enter);
     apply_branch(&mut app);
     until(&mut app, &rx, |a| {
-        a.status.as_ref().is_some_and(|s| s.branch == "topic/ui")
+        a.changes
+            .status
+            .as_ref()
+            .is_some_and(|s| s.branch == "topic/ui")
             && a.branches.branch().is_some_and(|b| b.current)
     });
     assert!(
@@ -502,13 +513,15 @@ fn branch_tab_create_checkout_delete_and_header() {
     assert!(
         !app.actions()
             .iter()
-            .any(|a| matches!(a, Action::DeleteBranch))
+            .any(|a| matches!(a, Action::Branch(BranchOp::Remove(_))))
     );
     key(&mut app, Char('s'));
     type_in(&mut app, "MAIN");
     key(&mut app, Enter);
     assert_eq!(app.branches.branch().unwrap().display(), "main");
-    choose_action(&mut app, |a| matches!(a, Action::CheckoutBranch));
+    choose_action(&mut app, |a| {
+        matches!(a, Action::Branch(BranchOp::Checkout { .. }))
+    });
     apply_branch(&mut app);
     until(&mut app, &rx, |a| {
         a.branches
@@ -517,13 +530,17 @@ fn branch_tab_create_checkout_delete_and_header() {
     });
     key(&mut app, Down);
     key(&mut app, Down); // Enter the expanded topic folder’s first leaf.
-    choose_action(&mut app, |a| matches!(a, Action::DeleteBranch));
+    choose_action(&mut app, |a| {
+        matches!(a, Action::Branch(BranchOp::Remove(_)))
+    });
     key(&mut app, Esc);
     assert!(
         f.git(&["branch", "--list", "topic/ui"])
             .contains("topic/ui")
     );
-    choose_action(&mut app, |a| matches!(a, Action::DeleteBranch));
+    choose_action(&mut app, |a| {
+        matches!(a, Action::Branch(BranchOp::Remove(_)))
+    });
     apply_branch(&mut app);
     until(&mut app, &rx, |a| {
         a.branches.data.as_ref().is_some_and(|d| d.items.len() == 1)
@@ -534,7 +551,6 @@ fn branch_tab_create_checkout_delete_and_header() {
 #[test]
 fn fetching_from_history_updates_all_remotes_and_keeps_the_graph_scope() {
     use crate::app::Action;
-    use crate::branches::BranchOp;
     use KeyCode::*;
 
     let local = Fixture::new();
@@ -561,17 +577,20 @@ fn fetching_from_history_updates_all_remotes_and_keeps_the_graph_scope() {
     assert!(matches!(app.branches.branch(), Some(b) if b.remote.as_deref() == Some("origin")));
     key(&mut app, BackTab);
     choose_action(&mut app, |a| matches!(a, Action::Scope));
-    choose_action(&mut app, |a| matches!(a, Action::FetchBranches(_)));
+    choose_action(&mut app, |a| {
+        matches!(a, Action::Branch(BranchOp::Fetch(_)))
+    });
     assert!(
         matches!(&app.popup, Some(Popup::BranchAction(dialog)) if matches!(dialog.operation, BranchOp::Fetch(None)))
     );
     apply_branch(&mut app);
-    until(&mut app, &rx, |a| a.history().done);
+    until(&mut app, &rx, |a| a.history.active().done);
 
-    assert!(app.view == View::History && app.all && app.popup.is_none());
+    assert!(app.view == View::History && app.history.all && app.popup.is_none());
     assert!(screen(&app, 100).contains("Fetched from all configured remotes"));
     let commits: Vec<_> = app
-        .history()
+        .history
+        .active()
         .rows
         .iter()
         .filter_map(|row| row.commit.as_ref().map(|c| &c.id))
@@ -584,7 +603,6 @@ fn fetching_from_history_updates_all_remotes_and_keeps_the_graph_scope() {
 
 #[test]
 fn branches_grouped_by_remote_checkout_tracking_and_leased_delete() {
-    use crate::branches::BranchOp;
     use KeyCode::*;
     let f = Fixture::new();
     f.write("file", "base\n");
@@ -628,7 +646,8 @@ fn branches_grouped_by_remote_checkout_tracking_and_leased_delete() {
     assert!(screen(&app, 95).contains("Track upstream/topic/nested"));
     apply_branch(&mut app);
     until(&mut app, &rx, |a| {
-        a.status
+        a.changes
+            .status
             .as_ref()
             .is_some_and(|s| s.remote.as_deref() == Some("upstream"))
     });
@@ -690,21 +709,23 @@ fn branch_creation_before_first_commit_preserves_the_index() {
     let (mut app, rx) = f.app();
     key(&mut app, BackTab);
     until(&mut app, &rx, |a| {
-        a.branches.data.is_some() && a.status.as_ref().is_some_and(|s| s.unborn)
+        a.branches.data.is_some() && a.changes.status.as_ref().is_some_and(|s| s.unborn)
     });
     key(&mut app, Char('n'));
     type_in(&mut app, "first");
     assert!(screen(&app, 100).contains("Create and check out first branch"));
     apply_branch(&mut app);
     until(&mut app, &rx, |a| {
-        a.status.as_ref().is_some_and(|s| s.branch == "first")
+        a.changes
+            .status
+            .as_ref()
+            .is_some_and(|s| s.branch == "first")
     });
     assert_eq!(f.git(&["show", ":already staged"]), "keep this");
 }
 
 #[test]
 fn declined_branch_operations_leave_worktree_and_refs_intact() {
-    use crate::branches::BranchOp;
     let f = Fixture::new();
     f.write("shared", "base\n");
     f.commit_all("Base");
@@ -740,7 +761,6 @@ fn declined_branch_operations_leave_worktree_and_refs_intact() {
 #[test]
 fn create_remote_branch_from_selection_without_overwriting_an_existing_tip() {
     use crate::app::Action;
-    use crate::branches::BranchOp;
     let f = Fixture::new();
     f.write("file", "base\n");
     let old = f.commit_all("Base");
@@ -757,7 +777,7 @@ fn create_remote_branch_from_selection_without_overwriting_an_existing_tip() {
     until(&mut app, &rx, |a| a.branches.data.is_some());
     choose_action(
         &mut app,
-        |a| matches!(a,Action::PublishBranch(r) if r=="upstream"),
+        |a| matches!(a,Action::Branch(BranchOp::Publish { remote: r, .. }) if r=="upstream"),
     );
     assert!(screen(&app, 100).contains("Create on upstream from main"));
     type_in(&mut app, "release/test");
@@ -816,7 +836,10 @@ fn search_validates_dates_and_submits_from_the_mode_row() {
     }
     key(&mut app, Enter);
     assert!(app.popup.is_none());
-    assert_eq!(app.history().search.as_ref().unwrap().since, "2 weeks ago");
+    assert_eq!(
+        app.history.active().search.as_ref().unwrap().since,
+        "2 weeks ago"
+    );
 }
 
 #[test]
@@ -862,7 +885,9 @@ fn remote_deletion_requires_the_full_reviewed_name() {
     key(&mut app, KeyCode::Char('s'));
     type_in(&mut app, "origin/main");
     key(&mut app, KeyCode::Enter);
-    choose_action(&mut app, |a| matches!(a, crate::app::Action::DeleteBranch));
+    choose_action(&mut app, |a| {
+        matches!(a, crate::app::Action::Branch(BranchOp::Remove(_)))
+    });
     key(&mut app, KeyCode::Enter);
     assert!(app.pending_branch.is_none());
     type_in(&mut app, "main");

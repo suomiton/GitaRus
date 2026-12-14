@@ -8,7 +8,7 @@ fn console_toggle_preserves_view_and_keeps_v_as_text_in_forms() {
     let f = Fixture::new();
     let (mut app, rx) = f.app();
     until(&mut app, &rx, |a| {
-        a.status.is_some() && a.outgoing.is_some() && a.graph.done
+        a.changes.status.is_some() && a.changes.outgoing.is_some() && a.history.graph.done
     });
     assert!(!screen(&app, 120).contains("Console output"));
     key(&mut app, Char('v'));
@@ -42,14 +42,14 @@ fn console_toggle_preserves_view_and_keeps_v_as_text_in_forms() {
     assert!(
         matches!(&app.popup, Some(Popup::Search(form)) if form.input(crate::app::Field::Text).unwrap().value == "v")
     );
-    assert!(app.console_open);
+    assert!(app.console.open);
     key(&mut app, Esc);
     app.key(KeyEvent::new(PageUp, KeyModifiers::SHIFT), true);
-    assert!(app.console_anchor.is_some());
+    assert!(app.console.anchor.is_some());
     key(&mut app, End);
-    assert!(app.console_anchor.is_none());
+    assert!(app.console.anchor.is_none());
     key(&mut app, Char('v'));
-    assert!(app.view == View::History && !app.console_open);
+    assert!(app.view == View::History && !app.console.open);
 }
 
 #[test]

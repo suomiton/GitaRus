@@ -65,8 +65,8 @@ impl Integration {
         } else {
             "Branches have diverged"
         };
-        let noun = if incoming == 1 { "commit" } else { "commits" };
-        let mut lines = vec![format!("{kind} · {incoming} incoming {noun}")];
+        let noun = crate::counted(incoming, "incoming commit");
+        let mut lines = vec![format!("{kind} · {noun}")];
         let mut log = repo.cmd(&[
             "log",
             "--max-count=5",
@@ -129,17 +129,15 @@ impl Integration {
             let mut row = Vec::new();
             while reader.read_until(b'\n', &mut row)? != 0 {
                 if count < 5 {
-                    commits.push(label(&String::from_utf8_lossy(
-                        row.strip_suffix(b"\n").unwrap_or(&row),
-                    )));
+                    commits.push(label(&String::from_utf8_lossy(crate::git::trim_lf(&row))));
                 }
                 count += 1;
                 row.clear();
             }
             Ok(((count, commits), false))
         })?;
-        let noun = if count == 1 { "commit" } else { "commits" };
-        let mut lines = vec![format!("{count} {noun} expected to replay")];
+        let commits_to_replay = crate::counted(count, "commit");
+        let mut lines = vec![format!("{commits_to_replay} expected to replay")];
         if count > 0 {
             lines.push("Replayed commits get new IDs.".into());
         } else {

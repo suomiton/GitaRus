@@ -175,6 +175,34 @@ pub enum BranchOp {
 }
 
 impl BranchOp {
+    pub fn initial_input(&self) -> Option<String> {
+        match self {
+            BranchOp::Create { name, .. } | BranchOp::Publish { name, .. } => Some(name.clone()),
+            BranchOp::Checkout { branch, local } if branch.remote.is_some() => {
+                Some(local.to_string_lossy().into_owned())
+            }
+            BranchOp::Remove(branch) if branch.remote.is_some() => Some(String::new()),
+            _ => None,
+        }
+    }
+    pub fn apply_input(&mut self, value: Option<&str>) -> Result<(), &'static str> {
+        match (self, value) {
+            (BranchOp::Create { name, .. } | BranchOp::Publish { name, .. }, Some(value)) => {
+                value.clone_into(name)
+            }
+            (BranchOp::Checkout { local, .. }, Some(value)) if local.to_string_lossy() != value => {
+                *local = value.into()
+            }
+            (BranchOp::Remove(branch), value)
+                if branch.remote.is_some() && value != Some(branch.display().as_str()) =>
+            {
+                return Err("Enter the full remote/branch name shown above.");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn success_message(&self) -> String {
         match self {
             Self::Push(target) => format!("Pushed to {}", target.display()),
@@ -321,42 +349,7 @@ impl BranchOp {
                 run_write(cmd)?;
                 Ok(Some((None, name.into())))
             }
-            Self::Checkout { branch, local } => {
-                valid_name(repo, local)?;
-                let mut cmd = repo.cmd(&["switch", "--no-guess"]);
-                if branch.remote.is_some() {
-                    let mut local_ref = OsString::from("refs/heads/");
-                    local_ref.push(local);
-                    let mut query =
-                        repo.cmd(&["for-each-ref", "--format=%(refname)%00%(upstream)"]);
-                    query.arg(&local_ref);
-                    let refs = checked(query)?;
-                    let existing = refs
-                        .split(|&b| b == b'\n')
-                        .filter_map(|line| {
-                            let mut parts = line.splitn(2, |&b| b == 0);
-                            Some((parts.next()?, parts.next()?))
-                        })
-                        .find(|(name, _)| *name == local_ref.as_encoded_bytes());
-                    if let Some((_, upstream)) = existing {
-                        ensure!(
-                            upstream == branch.reference.as_encoded_bytes(),
-                            "Local branch {} already exists with different tracking. Choose another local name.",
-                            local.to_string_lossy()
-                        );
-                        cmd.arg("--").arg(local);
-                    } else {
-                        cmd.args(["--track", "-c"])
-                            .arg(local)
-                            .arg("--")
-                            .arg(&branch.reference);
-                    }
-                } else {
-                    cmd.arg("--").arg(&branch.name);
-                }
-                run_write(cmd)?;
-                Ok(Some((None, local.clone())))
-            }
+            Self::Checkout { branch, local } => checkout(repo, branch, local),
             Self::Sequence(step, state) => state.run(repo, *step).map(|()| None),
             Self::RebaseStep(action, state) => {
                 action.run(repo, state)?;
@@ -406,6 +399,42 @@ impl BranchOp {
             }
         }
     }
+}
+
+fn checkout(repo: &Repo, branch: &Branch, local: &OsStr) -> Result<Option<BranchKey>> {
+    valid_name(repo, local)?;
+    let mut cmd = repo.cmd(&["switch", "--no-guess"]);
+    if branch.remote.is_some() {
+        let mut local_ref = OsString::from("refs/heads/");
+        local_ref.push(local);
+        let mut query = repo.cmd(&["for-each-ref", "--format=%(refname)%00%(upstream)"]);
+        query.arg(&local_ref);
+        let refs = checked(query)?;
+        let existing = refs
+            .split(|&b| b == b'\n')
+            .filter_map(|line| {
+                let mut parts = line.splitn(2, |&b| b == 0);
+                Some((parts.next()?, parts.next()?))
+            })
+            .find(|(name, _)| *name == local_ref.as_encoded_bytes());
+        if let Some((_, upstream)) = existing {
+            ensure!(
+                upstream == branch.reference.as_encoded_bytes(),
+                "Local branch {} already exists with different tracking. Choose another local name.",
+                local.to_string_lossy()
+            );
+            cmd.arg("--").arg(local);
+        } else {
+            cmd.args(["--track", "-c"])
+                .arg(local)
+                .arg("--")
+                .arg(&branch.reference);
+        }
+    } else {
+        cmd.arg("--").arg(&branch.name);
+    }
+    run_write(cmd)?;
+    Ok(Some((None, local.to_owned())))
 }
 
 fn valid_name(repo: &Repo, name: &OsStr) -> Result<()> {

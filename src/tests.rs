@@ -90,6 +90,8 @@ fn actions_and_history_search_keep_keys_inside_the_popup() {
     assert!(app.popup.is_none());
     key(&mut app, F(1));
     assert!(matches!(app.popup, Some(Popup::Actions(..))));
+    key(&mut app, Left);
+    assert!(matches!(app.popup, Some(Popup::Actions(..))));
     key(&mut app, Tab);
     assert!(app.view == View::Changes && matches!(app.popup, Some(Popup::Actions(..))));
     key(&mut app, F(1));
@@ -130,6 +132,7 @@ fn nested_launch_and_partially_staged_literal_path() {
     key(&mut app, Right);
     assert!(screen(&app, 48).contains("+working copy"));
     key(&mut app, Left);
+    assert!(app.view == View::Changes && app.focus == Focus::List);
     assert!(
         app.working()
             .is_some_and(|(side, _)| *side == Side::Unstaged)
@@ -221,7 +224,7 @@ fn root_rename_binary_unborn_and_worktree() {
 }
 
 #[test]
-fn graph_merge_parents_and_search_return_by_arrow() {
+fn review_merge_parents_and_return_from_search_with_escape() {
     use KeyCode::*;
     let f = Fixture::new();
     f.write("settings", "timeout = 10\n");
@@ -235,8 +238,8 @@ fn graph_merge_parents_and_search_return_by_arrow() {
     f.git(&["merge", "--no-ff", "-qm", "Merge configuration", "feature"]);
     let (mut app, rx) = f.app();
     key(&mut app, Left);
-    key(&mut app, Right);
-    key(&mut app, Down);
+    assert!(app.view == View::Changes && app.focus == Focus::List);
+    key(&mut app, Tab);
     until(&mut app, &rx, |a| a.detail.is_some());
     assert_eq!(app.detail.as_ref().unwrap().parents.len(), 2);
     assert!(screen(&app, 120).contains("Parent 2"));
@@ -256,6 +259,8 @@ fn graph_merge_parents_and_search_return_by_arrow() {
     until(&mut app, &rx, |a| a.patch.is_some());
     assert_eq!(app.current_file().unwrap().path, Path::new("help"));
     key(&mut app, Left);
+    assert!(app.view == View::Files && app.focus == Focus::List);
+    key(&mut app, Esc);
     key(&mut app, Down);
     let before = app.history().selected().unwrap().id.clone();
     key(&mut app, Char('s'));
@@ -276,10 +281,13 @@ fn graph_merge_parents_and_search_return_by_arrow() {
     let patch = app.patch.as_ref().unwrap();
     assert!(patch.lines[patch.match_line].starts_with("@@"));
     assert!(screen(&app, 120).contains("+timeout = 30"));
-    while app.view == View::Files {
-        key(&mut app, Left);
-    }
     key(&mut app, Left);
+    assert!(app.view == View::Files && app.focus == Focus::List);
+    key(&mut app, Esc);
+    key(&mut app, Left);
+    assert!(app.view == View::History && app.results.is_some());
+    assert_eq!(app.history().selected().unwrap().id, edited);
+    key(&mut app, Esc);
     assert!(app.results.is_none() && app.focus == Focus::List);
     assert_eq!(app.history().selected().unwrap().id, before);
 }
@@ -347,9 +355,7 @@ fn paged_history_and_search_beyond_first_page() {
     }
     f.git(&["update-ref", "refs/heads/main", &parent]);
     let (mut app, rx) = f.app();
-    key(&mut app, Left);
-    key(&mut app, Right);
-    key(&mut app, Down);
+    key(&mut app, Tab);
     until(&mut app, &rx, |a| a.history().selected().is_some());
     assert!(!app.history().done && app.history().rows.len() < 101);
     key(&mut app, Char('/'));
@@ -359,7 +365,7 @@ fn paged_history_and_search_beyond_first_page() {
     key(&mut app, Enter);
     until(&mut app, &rx, |a| a.history().done);
     assert_eq!(app.history().selected().unwrap().id, first);
-    key(&mut app, Left);
+    key(&mut app, Esc);
     assert_eq!(app.history().selected().unwrap().id, parent);
     for _ in 0..6 {
         key(&mut app, PageDown);

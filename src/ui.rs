@@ -70,9 +70,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     let current = usize::from(app.view != View::Changes);
     for (i, title) in ["Changes", "History"].into_iter().enumerate() {
         let span = text(format!(" {title} "), if i == current { TEAL } else { DIM });
-        tabs.push(if app.focus == Focus::Bar && app.bar == i {
-            span.bg(SELECT).fg(BLUE).bold()
-        } else if i == current {
+        tabs.push(if i == current {
             span.bold().underlined()
         } else {
             span
@@ -95,12 +93,11 @@ pub fn draw(f: &mut Frame, app: &App) {
         preview(f, detail, app);
     }
     let hints = match (app.focus, app.view) {
-        (Focus::Bar, _) => "←→ view   ↓ open",
-        (Focus::Preview, _) => "↑↓ scroll   Shift+←→ pan   ← back",
-        (Focus::List, View::History) if app.results.is_some() => "↑↓ results   → files   ← graph",
-        (Focus::List, View::History) => "↑↓ commits   → files   ← views",
-        (Focus::List, View::Files) => "↑↓ files   → patch   ← history",
-        _ => "↑↓ files   → patch   ← views",
+        (Focus::Preview, _) => "← list   ↑↓ scroll   Shift+←→ pan",
+        (Focus::List, View::History) if app.results.is_some() => "↑↓ results   → files   Esc graph",
+        (Focus::List, View::History) => "↑↓ commits   → files",
+        (Focus::List, View::Files) => "↑↓ files   → patch   Esc history",
+        (Focus::List, View::Changes) => "↑↓ files   → patch",
     };
     let search_hint = if app.view == View::Changes {
         ""

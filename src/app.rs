@@ -134,7 +134,6 @@ pub enum View {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
-    Bar,
     List,
     Preview,
 }
@@ -254,7 +253,6 @@ pub struct App {
     tx: Sender<Msg>,
     pub view: View,
     pub focus: Focus,
-    pub bar: usize,
     pub popup: Option<Popup>,
     pub status: Option<Status>,
     pub index: usize,
@@ -288,7 +286,6 @@ impl App {
             graph,
             view: View::Changes,
             focus: Focus::List,
-            bar: 0,
             popup: None,
             status: None,
             index: 0,
@@ -508,7 +505,6 @@ impl App {
         self.patch_task.invalidate();
         self.view = view;
         self.focus = Focus::List;
-        self.bar = usize::from(view != View::Changes);
         match view {
             View::Changes => self.read_patch(false),
             View::History => self.read_detail(),
@@ -587,20 +583,11 @@ impl App {
             (Focus::Preview, _) => self.focus = Focus::List,
             (Focus::List, View::Files) => self.show(View::History),
             (Focus::List, View::History) if self.results.is_some() => self.act(Action::ClearSearch),
-            (Focus::List, _) => self.focus = Focus::Bar,
-            (Focus::Bar, _) => {
-                self.bar = usize::from(self.view != View::Changes);
-                self.focus = Focus::List;
-            }
+            (Focus::List, _) => {}
         }
     }
     fn open(&mut self) {
         match self.focus {
-            Focus::Bar => self.show(if self.bar == 0 {
-                View::Changes
-            } else {
-                View::History
-            }),
             Focus::List if self.view == View::History && self.history().selected().is_some() => {
                 self.show(View::Files);
                 if self
@@ -622,12 +609,6 @@ impl App {
         }
     }
     fn move_by(&mut self, delta: isize) {
-        if self.focus == Focus::Bar {
-            if delta > 0 {
-                self.open();
-            }
-            return;
-        }
         if self.focus == Focus::Preview {
             let count = if self.view == View::History {
                 self.detail.as_ref().map_or(0, |d| d.text.len())
@@ -674,7 +655,7 @@ impl App {
         if let Some(popup) = self.popup.take() {
             match popup {
                 Popup::Actions(actions, i) => match key.code {
-                    Esc | Left | F(1) => {}
+                    Esc | F(1) => {}
                     Right | Enter => self.act(actions[i].clone()),
                     code => {
                         let delta = match code {
@@ -714,9 +695,6 @@ impl App {
             Char('s' | '/') if self.view != View::Changes => self.act(Action::Search),
             Char('q') => self.quit = true,
             Esc => self.back(),
-            Left | Right if self.focus == Focus::Bar => {
-                self.bar = usize::from(key.code == Right);
-            }
             Left | Right
                 if self.focus == Focus::Preview && key.modifiers.contains(KeyModifiers::SHIFT) =>
             {
@@ -724,7 +702,7 @@ impl App {
                     .pan
                     .saturating_add_signed(if key.code == Right { 8 } else { -8 });
             }
-            Left => self.back(),
+            Left => self.focus = Focus::List,
             Right | Enter => self.open(),
             Up => self.move_by(-1),
             Down => self.move_by(1),

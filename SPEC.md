@@ -21,7 +21,7 @@ Use the rounded panels, focused borders, restrained colors, and compact labels o
 │ Unstaged               │ │                                                   │
 │   M  src/config.rs     │ │                                                   │
 ╰────────────────────────╯ ╰───────────────────────────────────────────────────╯
- Tab views   F1 actions   ↑↓ select   → inspect   ← back
+ Tab views   F1 actions   ↑↓ select   → inspect
 ```
 
 | Key | Behavior |
@@ -29,8 +29,7 @@ Use the rounded panels, focused borders, restrained colors, and compact labels o
 | Tab / Shift + Tab | Open the next or previous top-level view. In the search form, move between fields. |
 | ↑ / ↓ | Select a row or menu item. In a patch, scroll lines. |
 | → | Open the selection, expand a remote, or focus the preview. |
-| ← | Return one level and restore the previous row and scroll position. From a top-level list, return to the view bar. |
-| ← / → on the view bar | Choose a view. ↓ opens the selection. |
+| ← | Move focus one pane to the left. At the leftmost pane, keep focus and selection in place. |
 | Enter / Esc | Activate the selected item or return. In a text field, arrows edit or navigate the text and Esc returns to browsing. |
 | F1 | Open or close the Actions popup for the current view. |
 | s | Open the search form on the History tab. |

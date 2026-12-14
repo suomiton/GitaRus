@@ -206,6 +206,8 @@ fn run() -> Result<()> {
                         if !app.quit && !app.changes.index_busy {
                             read_next.send(())?;
                         }
+                        // Paint the result of a key before accepting another confirmation.
+                        break;
                     }
                     done @ (Msg::Index(..) | Msg::StageWarning(..)) => {
                         app.update(done);

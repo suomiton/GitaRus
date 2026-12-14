@@ -419,7 +419,8 @@ impl Repo {
                             (
                                 side,
                                 File {
-                                    path: path(p),
+                                    // ls-files treats an embedded repository as a single entry.
+                                    path: path(p.strip_suffix(b"/").unwrap_or(p)),
                                     status: "?".into(),
                                     old: None,
                                 },
@@ -646,6 +647,8 @@ impl Repo {
                         lines: vec![
                             if file.untracked_directory() {
                                 "Enter to list files in this directory"
+                            } else if metadata.is_dir() {
+                                "Embedded Git repository"
                             } else {
                                 "Untracked special file"
                             }

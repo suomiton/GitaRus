@@ -95,7 +95,7 @@ impl App {
         let (repo, tx) = (self.repo.clone(), self.tx.clone());
         let dirs = self.changes.expanded_dirs.clone();
         thread::spawn(move || {
-            let checked = if side == Side::Conflicted && !confirmed {
+            let checked = if side != Side::Staged && !confirmed {
                 repo.conflict_warning(&files)
             } else {
                 Ok(None)

@@ -108,12 +108,39 @@ impl Draft {
     }
 }
 
+impl File {
+    fn index_paths(&self) -> impl Iterator<Item = &std::path::Path> {
+        self.old
+            .as_deref()
+            .filter(|_| self.status == "R")
+            .into_iter()
+            .chain(std::iter::once(self.path.as_path()))
+    }
+}
+
 impl Repo {
     pub fn conflict_warning(&self, files: &[File]) -> Result<Option<String>> {
-        for file in files {
+        let job = Job::default();
+        let unmerged =
+            job.bytes(self.cmd(&["diff", "--name-only", "--diff-filter=U", "-z", "--"]))?;
+        if unmerged.is_empty() {
+            return Ok(None);
+        }
+        let paths: std::collections::BTreeSet<_> = unmerged.split(|b| *b == 0).collect();
+        for path in files
+            .iter()
+            .flat_map(File::index_paths)
+            .filter(|p| paths.contains(p.as_os_str().as_encoded_bytes()))
+        {
             let mut cmd = self.cmd(&["diff", "--check", "--no-ext-diff", "--"]);
-            cmd.arg(&file.path);
-            let warnings = Job::default().bytes_with_codes(cmd, &[0, 2])?;
+            cmd.arg(path);
+            let warnings = job.read(cmd, &[0, 2], |reader| {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                reader.take(4096).read_to_end(&mut bytes)?;
+                let enough = bytes.len() == 4096;
+                Ok((bytes, enough))
+            })?;
             if !warnings.is_empty() {
                 let detail = String::from_utf8_lossy(&warnings);
                 return Ok(Some(format!(
@@ -127,14 +154,8 @@ impl Repo {
     pub fn change_index(&self, side: Side, files: &[File]) -> Result<()> {
         ensure!(!files.is_empty(), "Select a file first");
         let mut paths = Vec::new();
-        for file in files {
-            if file.status == "R"
-                && let Some(source) = &file.old
-            {
-                paths.extend_from_slice(source.as_os_str().as_encoded_bytes());
-                paths.push(0);
-            }
-            paths.extend_from_slice(file.path.as_os_str().as_encoded_bytes());
+        for path in files.iter().flat_map(File::index_paths) {
+            paths.extend_from_slice(path.as_os_str().as_encoded_bytes());
             paths.push(0);
         }
         let mut cmd = match side {

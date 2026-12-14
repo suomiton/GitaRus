@@ -5,6 +5,13 @@ use crate::integration::IntegrationKind;
 use crate::rebase::RebaseAction;
 use KeyCode::*;
 
+fn choose_step(app: &mut App, step: RebaseAction) {
+    choose_action(
+        app,
+        |a| matches!(a, Action::Branch(BranchOp::RebaseStep(action, _)) if *action == step),
+    );
+}
+
 fn select_base(app: &mut App, rx: &Receiver<Msg>, name: &str) {
     key(app, BackTab);
     until(app, rx, |a| {
@@ -179,28 +186,13 @@ fn paused_rebase_can_abort_skip_or_continue_after_reopening() {
             Action::Branch(BranchOp::RebaseStep(RebaseAction::Continue, _))
         )));
         match action {
-            RebaseAction::Abort => choose_action(&mut app, |a| {
-                matches!(
-                    a,
-                    Action::Branch(BranchOp::RebaseStep(RebaseAction::Abort, _))
-                )
-            }),
+            RebaseAction::Abort => choose_step(&mut app, RebaseAction::Abort),
             RebaseAction::Skip => {
-                choose_action(&mut app, |a| {
-                    matches!(
-                        a,
-                        Action::Branch(BranchOp::RebaseStep(RebaseAction::Skip, _))
-                    )
-                });
+                choose_step(&mut app, RebaseAction::Skip);
                 assert!(screen(&app, 120).contains(&format!("Skip {}", &conflicting[..8])));
                 key(&mut app, Esc);
                 assert!(app.repo.pending_rebase(&Job::default()).unwrap().is_some());
-                choose_action(&mut app, |a| {
-                    matches!(
-                        a,
-                        Action::Branch(BranchOp::RebaseStep(RebaseAction::Skip, _))
-                    )
-                });
+                choose_step(&mut app, RebaseAction::Skip);
             }
             RebaseAction::Continue => {
                 f.write("file", "resolved\n");
@@ -219,12 +211,7 @@ fn paused_rebase_can_abort_skip_or_continue_after_reopening() {
                 assert!(app.popup.is_none() && app.changes.pending_commit.is_none());
                 assert!(app.notice.as_deref().unwrap().contains("Continue rebase"));
                 f.git(&["config", "user.name", "Resolving Committer"]);
-                choose_action(&mut app, |a| {
-                    matches!(
-                        a,
-                        Action::Branch(BranchOp::RebaseStep(RebaseAction::Continue, _))
-                    )
-                });
+                choose_step(&mut app, RebaseAction::Continue);
             }
         }
         apply_branch(&mut app);
@@ -294,12 +281,7 @@ fn pull_rebase_recovery_tracks_the_current_commit_in_its_linked_worktree() {
             .as_ref()
             .is_some_and(|s| s.pending_rebase.is_some())
     });
-    choose_action(&mut app, |a| {
-        matches!(
-            a,
-            Action::Branch(BranchOp::RebaseStep(RebaseAction::Skip, _))
-        )
-    });
+    choose_step(&mut app, RebaseAction::Skip);
     // A shell advances to the next conflicting patch while the confirmation is open.
     assert!(
         !Command::new("git")
@@ -324,12 +306,7 @@ fn pull_rebase_recovery_tracks_the_current_commit_in_its_linked_worktree() {
             .and_then(|r| r.commit.as_ref())
             == Some(&topic)
     });
-    choose_action(&mut app, |a| {
-        matches!(
-            a,
-            Action::Branch(BranchOp::RebaseStep(RebaseAction::Abort, _))
-        )
-    });
+    choose_step(&mut app, RebaseAction::Abort);
     apply_branch(&mut app);
     assert!(app.popup.is_none());
     assert_eq!(linked.git(&["branch", "--show-current"]), "topic");

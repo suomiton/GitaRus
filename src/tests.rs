@@ -414,6 +414,11 @@ fn conflicting_path_has_one_review_entry() {
     f.git(&["switch", "-q", "main"]);
     f.write("both", "main\n");
     f.commit_all("main");
+    f.write("both", "temporary edit\n");
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.changes.status.is_some());
+    assert_eq!(app.changes.selected().unwrap().0, Side::Unstaged);
+    f.write("both", "main\n");
     let conflict = Command::new("git")
         .current_dir(f.root())
         .args(["merge", "feature"])
@@ -427,8 +432,7 @@ fn conflicting_path_has_one_review_entry() {
     let (side, path) = &status.files[0];
     assert_eq!(*side, Side::Conflicted);
     assert_eq!(path.status, "UU");
-    let (mut app, rx) = f.app();
-    until(&mut app, &rx, |a| a.changes.status.is_some());
+    // Git started the conflict after the last UI refresh.
     key(&mut app, KeyCode::Char(' '));
     until(&mut app, &rx, |a| !a.changes.index_busy);
     assert!(matches!(app.popup, Some(Popup::StageWarning(..))));
@@ -441,9 +445,19 @@ fn conflicting_path_has_one_review_entry() {
             .iter()
             .any(|s| s.contains("<<<<<<<"))
     );
+    app.read_status();
+    until(&mut app, &rx, |a| {
+        a.changes.selected().unwrap().0 == Side::Conflicted
+    });
+    key(&mut app, KeyCode::Char(' '));
+    until(&mut app, &rx, |a| !a.changes.index_busy);
+    assert!(matches!(app.popup, Some(Popup::StageWarning(..))));
+    key(&mut app, KeyCode::Enter);
+    until(&mut app, &rx, |a| !a.changes.index_busy);
+    assert!(f.git(&["ls-files", "-u"]).is_empty());
 }
 
-fn choose_action(app: &mut App, choose: fn(&crate::app::Action) -> bool) {
+fn choose_action(app: &mut App, choose: impl Fn(&crate::app::Action) -> bool) {
     use KeyCode::*;
     key(app, F(1));
     let index = app

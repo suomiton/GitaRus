@@ -373,3 +373,44 @@ fn untracked_folders_expand_on_demand_for_individual_staging() {
     space(&mut app, &rx);
     assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "folder/first");
 }
+
+#[test]
+fn pull_rechecks_the_reviewed_upstream_before_fetching() {
+    let f = Fixture::new();
+    f.write("file", "base");
+    let base = f.commit_all("Base");
+    f.git(&["branch", "source"]);
+    f.git(&["branch", "other"]);
+    f.git(&["branch", "--set-upstream-to=source"]);
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.changes.status.is_some());
+    key(&mut app, Char('s'));
+    assert!(app.pending_branch.is_none());
+    assert!(screen(&app, 120).contains("refs/heads/source"));
+    f.git(&["branch", "--set-upstream-to=other"]);
+    apply_branch(&mut app);
+    assert!(
+        matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("source or local branch changed"))
+    );
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), base);
+    assert!(!f.root().join(".git/FETCH_HEAD").exists());
+}
+
+#[test]
+fn an_embedded_repository_can_be_staged_after_expanding_its_entry() {
+    let f = Fixture::new();
+    let inner = Fixture::new();
+    inner.write("file", "content");
+    inner.commit_all("Nested");
+    f.git(&["clone", "-q", inner.root().to_str().unwrap(), "nested"]);
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.changes.status.is_some());
+    key(&mut app, Enter);
+    until(&mut app, &rx, |a| {
+        a.changes
+            .selected()
+            .is_some_and(|(_, f)| !f.untracked_directory())
+    });
+    space(&mut app, &rx);
+    assert!(f.git(&["ls-files", "--stage"]).starts_with("160000 "));
+}

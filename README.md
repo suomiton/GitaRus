@@ -1,0 +1,39 @@
+# GitaRus
+
+GitaRus is an arrow-key driven Git terminal client written in Rust. This first release lets you inspect your working tree, browse the commit graph, and find the change that introduced or removed a line of code.
+
+## Run
+
+With Rust and Git installed, build the binary from this checkout:
+
+```sh
+cargo install --path . --locked
+```
+
+Open an existing Git working tree or any of its subdirectories and run:
+
+```sh
+gitarus
+```
+
+## Review a change
+
+**Changes** opens with staged and unstaged files listed separately. Select either entry for a partially staged file to see the corresponding patch. Untracked text files show their contents as additions. Conflicted files have their own section.
+
+**History** shows the branch and merge graph. Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. **Show all branches** includes other local and remote refs.
+
+**Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
+
+| Key | Action |
+| --- | --- |
+| ↑ / ↓ | Select a row or scroll the focused preview |
+| → / Enter | Open the selected commit, file, or menu item |
+| ← / Esc | Go back. From a top-level list, focus the view bar |
+| ← / → on the view bar, then ↓ | Open Changes, History, or Actions |
+| F2 | Open contextual actions, including refresh and loading more of a large patch |
+| / | Open history search |
+| Page Up / Page Down | Move by several rows |
+| Shift + ← / → | Pan a focused preview horizontally |
+| q | Quit |
+
+Staging, committing, branch management, and remote operations are planned in the [implementation spec](SPEC.md).

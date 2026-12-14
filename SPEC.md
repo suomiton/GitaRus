@@ -1,0 +1,87 @@
+# GitaRus
+
+GitaRus is a lightweight Rust terminal client for reviewing, investigating, and changing a Git repository. Run `gitarus` anywhere inside a working tree to open it. Two questions shape the main views. **Changes** answers “What am I about to commit?” **History** answers “Who changed this, what did they change, and when?”
+
+## Opening a repository
+
+Discover the working tree from the current directory using `git rev-parse --show-toplevel`, including when launched inside a linked worktree. Open Changes with the current branch and repository name visible. An empty repository opens ready for its first commit. A detached HEAD shows the checked-out commit. Outside a working tree, print a short explanation and exit.
+
+Draw the interface as soon as the repository is identified. Load status and the first page of history independently. Startup needs only local Git data. Fetching is an explicit action.
+
+## Screen and navigation
+
+Use the rounded panels, focused borders, restrained colors, and compact labels of [appi-dashboard](https://github.com/suomiton/appi-dashboard). Take split panes and a persistent status line from Neovim. Use arrow keys throughout. In a wide terminal, keep the list and its preview visible together. In a narrow terminal, give the focused pane the available width.
+
+```text
+ GitaRus   appi-dashboard · main       [Changes]   History   Branches   Actions
+╭ Files ─────────────────╮ ╭ Staged · src/config.rs ───────────────────────────╮
+│ Staged                 │ │ @@ -8 +8 @@                                       │
+│ ▸ M  src/config.rs     │ │ -const TIMEOUT_SECS: u64 = 10;                    │
+│                        │ │ +const TIMEOUT_SECS: u64 = 30;                    │
+│ Unstaged               │ │                                                   │
+│   M  src/config.rs     │ │                                                   │
+╰────────────────────────╯ ╰───────────────────────────────────────────────────╯
+ ↑↓ select   → inspect   ← back   F2 actions
+```
+
+| Key | Behavior |
+| --- | --- |
+| ↑ / ↓ | Select a row or menu item. In a patch, scroll lines. |
+| → | Open the selection, expand a remote, or focus the preview. |
+| ← | Return one level and restore the previous row and scroll position. From a top-level list, return to the view bar. |
+| ← / → on the view bar | Choose Changes, History, Branches, or Actions. ↓ opens the selection. |
+| Enter / Esc | Activate the selected item or return. In a text field, arrows edit or navigate the text and Esc returns to browsing. |
+| F2 | Open the same contextual menu as the visible Actions item. Search, refresh, and quit are also reachable through the menu. |
+
+Moving the highlight updates the preview. A repository-changing action runs when the user activates its named menu item or applies its form. The footer shows controls for the focused pane.
+
+## Changes and commits
+
+| Selection | Patch shown |
+| --- | --- |
+| Unstaged file | Index to working copy. For an untracked text file, preview its contents as additions. |
+| Staged file | HEAD to index. Before the first commit, show staged contents as additions. |
+| File in a past commit | Selected parent to commit. For a root commit, use the empty tree. For a merge, default to the first parent and offer a labeled parent selector. |
+
+A partially staged file appears in both lists. Each row opens its own patch. Show old and new paths for renames and an explicit file-change summary for binary files. Preserve the selected path across refreshes when it still exists.
+
+From Changes, the user can **Stage file**, **Unstage file**, and **Commit staged changes**. Unstaging preserves the working copy. The commit form shows the staged file list, lets the user inspect each patch, and accepts a subject and optional body. A failed hook or signing step keeps the draft available and shows Git’s error.
+
+## History and search
+
+Draw branch and merge lanes beside commit subjects, with refs, author, and date. Start from the current HEAD and offer an all-branches view. Selecting a commit shows its full hash, parents, message, author, author date, committer, and commit date. Drill into its changed files, then its patch. Returning to the graph restores the selected commit.
+
+History search offers **Commit message** and **Changed lines**, with filters for author, date range, and path. Search the selected history scope, including commits beyond the loaded page. Changed-lines search uses Git’s patch search semantics (`git log -G`). Open a result at the matching file and hunk. For example, searching for `TIMEOUT_SECS` should find the change from 10 to 30 even if the commit message only says “Allow slower requests.” A running search can be cancelled while keeping the graph usable.
+
+## Branches, remotes, and integration
+
+List local branches and group remote-tracking branches by remote. Keep names such as `origin/main` and `upstream/main` visible in previews and action labels. Show the current branch, its configured upstream, and ahead/behind counts against the last fetched state.
+
+| Action | Behavior |
+| --- | --- |
+| Create or switch branch | Name the starting commit or target branch. Surface Git’s explanation if local edits prevent the switch. |
+| Fetch | Fetch the selected remote or all configured fetch targets. Refresh refs and the graph as results arrive. |
+| Merge | With `feature/login` checked out, label the action **Merge upstream/main into feature/login**. Preview incoming commits and fast-forward eligibility, then run Git’s merge. |
+| Rebase | Label the same selection **Rebase feature/login onto upstream/main**. Preview the commits expected to replay and identify that replayed commits get new IDs. |
+| Pull | Preselect the configured upstream and pull strategy when available. Show the source and offer merge, rebase, or fast-forward only. A one-time source choice leaves tracking configuration intact. |
+| Push | Show local branch, destination remote, and destination branch. Honor the configured push destination, including when it differs from the pull source. A rejection stays visible with Git’s explanation. |
+
+If a branch has no upstream, open the source picker for pull. Offer **Set as upstream** as a separate action. A fork workflow must support fetching and rebasing onto `upstream/main`, then pushing the feature branch to `origin`.
+
+### Interrupted operations and conflicts
+
+Read Git’s merge or rebase state on launch, after commands, and on refresh. A paused operation takes precedence over the normal landing view. Identify the operation, conflicted paths, and current replayed commit where applicable. The user can inspect a conflict, open the file in their editor, review the resolution, and stage it. Offer **Continue** when the index has no unresolved entries, **Abort** for either operation, and **Skip this commit** during a rebase. Pull with rebase enters this same flow. Reopening GitaRus halfway through must recover the available actions from the worktree.
+
+## Implementation and delivery
+
+Use Ratatui and Crossterm for the UI and invoke the installed Git executable with argument arrays. Parse machine-readable output such as `git status --porcelain=v2 -z` for repository state. Keep paths and commit IDs separate from their display labels. Use Git’s configured hooks, credential helpers, editor, and signing setup, handing the terminal to interactive prompts when needed.
+
+Keep Git I/O off the input and rendering loop. Page the graph, request patches on selection, and discard stale results when the selection changes. Bound large patch previews and offer to load more. Serialize repository-changing commands issued by this instance, then reread Git state after success or failure. Measure startup to first usable view and idle CPU on a small repo and a large checkout.
+
+| Milestone | Acceptance check |
+| --- | --- |
+| 1. Read-only review | Launch from a nested directory. Inspect both versions of a partially staged file. Follow a merge lane, inspect a commit against either parent, then find an older edit by changed text. Complete the workflow with arrow navigation and return to the original graph row. |
+| 2. Local changes | In a disposable repository, stage a file, edit it again, and commit. Verify that only the staged version entered history. Exercise unstage, first commit, and branch switching with local edits. |
+| 3. Remotes and recovery | Use two local bare remotes as origin and upstream. Fetch, pull with rebase, trigger a conflict, close and reopen GitaRus, resolve and continue, then push to the chosen remote. Exercise merge and rebase abort paths and a rejected push. |
+
+Start with file-level staging and a standard rebase onto a selected branch. Hunk staging and an interactive rebase todo editor are later extensions.

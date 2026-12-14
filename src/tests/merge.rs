@@ -14,7 +14,7 @@ fn filter(app: &mut App, query: &str) {
 fn open_merge(app: &mut App, rx: &Receiver<Msg>) {
     choose_action(
         app,
-        |a| matches!(a, Action::Integrate(op) if op.kind == IntegrationKind::Merge),
+        |a| matches!(a, Action::Branch(crate::branches::BranchOp::Integrate(op)) if op.kind == IntegrationKind::Merge),
     );
     until(
         app,
@@ -61,7 +61,9 @@ fn branch_tree_expands_each_segment_and_search_preserves_folders() {
     assert!(folder(&app, None, "topic/ui", false));
     assert!(!app.actions().iter().any(|a| matches!(
         a,
-        Action::Integrate(_) | Action::CheckoutBranch | Action::DeleteBranch
+        Action::Branch(crate::branches::BranchOp::Integrate(_))
+            | Action::CheckoutBranch
+            | Action::DeleteBranch
     )));
 
     filter(&mut app, "origin/topic/ui/forms");
@@ -109,7 +111,7 @@ fn remote_merge_previews_then_fast_forwards_without_a_local_source_branch() {
     assert!(
         !app.actions()
             .iter()
-            .any(|a| matches!(a, Action::Integrate(_)))
+            .any(|a| matches!(a, Action::Branch(crate::branches::BranchOp::Integrate(_))))
     );
     filter(&mut app, "upstream/topic/nested");
     open_merge(&mut app, &rx);
@@ -152,13 +154,14 @@ fn merge_conflicts_can_be_aborted_or_resolved_after_reopening() {
         until(&mut app, &rx, |a| {
             a.status.as_ref().is_some_and(|s| s.pending_merge.is_some())
         });
-        assert!(
-            !app.actions()
-                .iter()
-                .any(|a| matches!(a, Action::ContinueMerge(_)))
-        );
+        assert!(!app.actions().iter().any(|a| matches!(
+            a,
+            Action::Branch(crate::branches::BranchOp::ContinueMerge(_))
+        )));
         if abort {
-            choose_action(&mut app, |a| matches!(a, Action::AbortMerge(_)));
+            choose_action(&mut app, |a| {
+                matches!(a, Action::Branch(crate::branches::BranchOp::AbortMerge(_)))
+            });
             apply_branch(&mut app);
             assert_eq!(fs::read_to_string(f.root().join("file")).unwrap(), "main\n");
             assert_eq!(f.git(&["rev-parse", "HEAD"]), ours);
@@ -167,11 +170,19 @@ fn merge_conflicts_can_be_aborted_or_resolved_after_reopening() {
             key(&mut app, Char(' '));
             until(&mut app, &rx, |a| {
                 !a.index_busy
-                    && a.actions()
-                        .iter()
-                        .any(|op| matches!(op, Action::ContinueMerge(_)))
+                    && a.actions().iter().any(|op| {
+                        matches!(
+                            op,
+                            Action::Branch(crate::branches::BranchOp::ContinueMerge(_))
+                        )
+                    })
             });
-            choose_action(&mut app, |a| matches!(a, Action::ContinueMerge(_)));
+            choose_action(&mut app, |a| {
+                matches!(
+                    a,
+                    Action::Branch(crate::branches::BranchOp::ContinueMerge(_))
+                )
+            });
             apply_branch(&mut app);
             assert_eq!(f.git(&["rev-parse", "HEAD^1"]), ours);
             assert_eq!(f.git(&["rev-parse", "HEAD^2"]), theirs);
@@ -185,6 +196,7 @@ fn merge_conflicts_can_be_aborted_or_resolved_after_reopening() {
 fn merge_rejects_a_changed_destination_and_preserves_a_blocking_edit() {
     let f = Fixture::new();
     f.write("file", "base");
+    f.write("independent", "clean");
     let before = f.commit_all("Base");
     f.git(&["switch", "-qc", "feature"]);
     f.write("file", "feature");
@@ -211,10 +223,10 @@ fn merge_rejects_a_changed_destination_and_preserves_a_blocking_edit() {
     );
     assert_eq!(f.git(&["rev-parse", "HEAD"]), before);
     f.git(&["switch", "main"]);
-    f.write("file", "uncommitted");
+    f.write("independent", "uncommitted");
     assert!(op.run(&repo).is_err());
     assert_eq!(
-        fs::read_to_string(f.root().join("file")).unwrap(),
+        fs::read_to_string(f.root().join("independent")).unwrap(),
         "uncommitted"
     );
     assert_eq!(f.git(&["rev-parse", "HEAD"]), before);

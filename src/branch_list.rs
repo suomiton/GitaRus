@@ -259,6 +259,7 @@ impl BranchDialog {
             BranchOp::Checkout { branch, local } if branch.remote.is_some() => {
                 Some(local.to_string_lossy().into_owned())
             }
+            BranchOp::Remove(branch) if branch.remote.is_some() => Some(String::new()),
             _ => None,
         };
         let cursor = input.as_ref().map_or(0, String::len);
@@ -271,7 +272,7 @@ impl BranchDialog {
         }
     }
 
-    pub fn apply_input(&mut self) {
+    pub fn apply_input(&mut self) -> Result<(), &'static str> {
         match (&mut self.operation, &self.input) {
             (BranchOp::Create { name, .. } | BranchOp::Publish { name, .. }, Some(value)) => {
                 name.clone_from(value)
@@ -281,7 +282,11 @@ impl BranchDialog {
             {
                 *local = value.into()
             }
+            (BranchOp::Remove(branch), Some(value)) if value != &branch.display() => {
+                return Err("Enter the full remote/branch name shown above.");
+            }
             _ => {}
         }
+        Ok(())
     }
 }

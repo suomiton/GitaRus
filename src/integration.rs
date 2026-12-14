@@ -182,6 +182,7 @@ impl Integration {
         }
         match self.kind {
             IntegrationKind::Merge => {
+                repo.status(&job)?.require_clean("merging")?;
                 let mut cmd = repo.cmd(&["merge", "--no-edit", "-m"]);
                 cmd.arg(self.description())
                     .arg("--")

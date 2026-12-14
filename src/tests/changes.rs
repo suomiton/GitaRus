@@ -1,5 +1,5 @@
 use super::*;
-use crate::changes::ChangeOp;
+use crate::branches::BranchOp;
 use KeyCode::*;
 use crossterm::event::{KeyEventKind, ModifierKeyCode};
 
@@ -12,7 +12,7 @@ fn space(app: &mut App, rx: &Receiver<Msg>) {
 
 fn apply_change(app: &mut App) {
     let op = app.pending_change.take().unwrap();
-    let result = op.run(&app.repo);
+    let result = op.commit(&app.repo);
     app.finish_change(op, result);
 }
 
@@ -108,7 +108,8 @@ fn first_push_then_pull_with_rebase_preserves_untracked_and_blocks_dirty_files()
         a.outgoing.as_ref().is_some_and(|o| o.commits.len() == 1)
     });
     key(&mut app, Char('p'));
-    apply_change(&mut app);
+    assert!(app.pending_branch.is_none());
+    apply_branch(&mut app);
     assert_eq!(f.git(&["rev-parse", "--abbrev-ref", "@{u}"]), "origin/main");
     until(&mut app, &rx, |a| {
         a.outgoing.as_ref().is_some_and(|o| o.commits.is_empty())
@@ -130,20 +131,23 @@ fn first_push_then_pull_with_rebase_preserves_untracked_and_blocks_dirty_files()
     f.git(&["config", "rebase.autoStash", "true"]);
     f.write("base", "dirty");
     key(&mut app, Char('s'));
-    apply_change(&mut app);
+    assert!(app.pending_branch.is_none());
+    apply_branch(&mut app);
     assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("base")));
     assert!(!f.root().join("incoming").exists());
     key(&mut app, Esc);
     f.git(&["add", "base"]);
     key(&mut app, Char('s'));
-    apply_change(&mut app);
+    assert!(app.pending_branch.is_none());
+    apply_branch(&mut app);
     assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("base")));
     key(&mut app, Esc);
     f.write("base", "base");
     f.git(&["add", "base"]);
     f.write("incoming", "local collision");
     key(&mut app, Char('s'));
-    apply_change(&mut app);
+    assert!(app.pending_branch.is_none());
+    apply_branch(&mut app);
     assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("incoming")));
     assert_eq!(
         fs::read_to_string(f.root().join("incoming")).unwrap(),
@@ -155,11 +159,13 @@ fn first_push_then_pull_with_rebase_preserves_untracked_and_blocks_dirty_files()
     f.git(&["add", "local"]);
     f.git(&["commit", "-qm", "Local"]);
     key(&mut app, Char('p'));
-    apply_change(&mut app);
+    assert!(app.pending_branch.is_none());
+    apply_branch(&mut app);
     assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("rejected")));
     key(&mut app, Esc);
     key(&mut app, Char('s'));
-    apply_change(&mut app);
+    assert!(app.pending_branch.is_none());
+    apply_branch(&mut app);
     assert!(app.popup.is_none());
     assert_eq!(f.git(&["rev-parse", "HEAD^"]), remote_tip);
     assert_eq!(f.git(&["show", "-s", "--format=%s"]), "Local");
@@ -194,7 +200,7 @@ fn outgoing_and_push_follow_the_fork_refspec_independently_of_pull() {
     assert_eq!(f.git(&["rev-parse", "fork/published"]), base);
     let target = data.target.unwrap();
     assert_eq!(target.display(), "fork/published");
-    ChangeOp::Push(Some(target)).run(&repo).unwrap();
+    BranchOp::Push(target).run(&repo).unwrap();
     assert_eq!(f.git(&["rev-parse", "fork/published"]), tip);
     assert_eq!(
         f.git(&["rev-parse", "--abbrev-ref", "@{u}"]),
@@ -293,4 +299,36 @@ fn editing_a_missing_working_copy_reports_its_path_and_keeps_it_deleted() {
     let error = crate::editor::open(&app.repo, &path).unwrap_err();
     assert!(error.to_string().contains("working copy of removed"));
     assert!(!f.root().join(path).exists());
+}
+
+#[test]
+fn push_requires_a_loaded_target_and_unmodified_shortcut() {
+    let f = Fixture::new();
+    f.write("file", "base");
+    f.commit_all("Base");
+    let storage = tempdir().unwrap();
+    remote(&f, storage.path(), "origin");
+    let (mut app, rx) = f.app();
+    key(&mut app, Char('p'));
+    assert!(app.popup.is_none() && app.pending_branch.is_none());
+    until(&mut app, &rx, |a| a.outgoing.is_some());
+    for modifier in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+        for c in ['p', 's', 'x', 'q', ' '] {
+            app.key(KeyEvent::new(Char(c), modifier), true);
+            assert!(app.popup.is_none() && !app.quit && !app.index_busy && app.marked.is_empty());
+        }
+    }
+    key(&mut app, Char('p'));
+    assert!(screen(&app, 120).contains("Push refs/heads/main to origin/main?"));
+    key(&mut app, Esc);
+    assert!(app.pending_branch.is_none());
+    key(&mut app, Char('p'));
+    f.git(&[
+        "config",
+        "remote.origin.push",
+        "refs/heads/main:refs/heads/elsewhere",
+    ]);
+    apply_branch(&mut app);
+    assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("destination changed")));
+    assert!(f.git(&["ls-remote", "--heads", "origin"]).is_empty());
 }

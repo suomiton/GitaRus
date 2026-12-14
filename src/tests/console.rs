@@ -76,11 +76,15 @@ fn transcript_only_records_repository_writes_including_failures() {
     let bare = bare.to_str().unwrap();
     f.git(&["init", "--bare", "-q", bare]);
     f.git(&["remote", "add", "origin", bare]);
-    crate::changes::ChangeOp::Push(None).run(&repo).unwrap();
+    crate::branches::BranchOp::Push(repo.outgoing(&Job::default(), 0).unwrap().target.unwrap())
+        .run(&repo)
+        .unwrap();
     crate::branches::BranchOp::Fetch(Some("origin".into()))
         .run(&repo)
         .unwrap();
-    crate::changes::ChangeOp::Pull.run(&repo).unwrap();
+    crate::branches::BranchOp::Pull(repo.status(&Job::default()).unwrap().pull_source.unwrap())
+        .run(&repo)
+        .unwrap();
     assert!(run_write(repo.cmd(&["branch", "-d", "missing"])).is_err());
 
     let end = repo.console.end();

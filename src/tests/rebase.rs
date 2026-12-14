@@ -20,9 +20,11 @@ fn open_rebase(app: &mut App, rx: &Receiver<Msg>) {
     };
     let i = actions
         .iter()
-        .position(|a| matches!(a, Action::Integrate(op) if op.kind == IntegrationKind::Rebase))
+        .position(|a| matches!(a, Action::Branch(crate::branches::BranchOp::Integrate(op)) if op.kind == IntegrationKind::Rebase))
         .unwrap();
-    assert!(matches!(&actions[i - 1], Action::Integrate(op) if op.kind == IntegrationKind::Merge));
+    assert!(
+        matches!(&actions[i - 1], Action::Branch(crate::branches::BranchOp::Integrate(op)) if op.kind == IntegrationKind::Merge)
+    );
     for _ in 0..i {
         key(app, Down);
     }
@@ -168,24 +170,44 @@ fn paused_rebase_can_abort_skip_or_continue_after_reopening() {
         assert!(screen(&app, 120).contains(&format!("Branch {name} (rebasing)")));
         assert!(screen(&app, 120).contains("Remote upstream"));
         assert!(screen(&app, 120).contains(&format!("Rebasing {name} · {}", &conflicting[..8])));
-        assert!(
-            !app.actions()
-                .iter()
-                .any(|a| matches!(a, Action::RebaseStep(RebaseAction::Continue, _)))
-        );
+        assert!(!app.actions().iter().any(|a| matches!(
+            a,
+            Action::Branch(crate::branches::BranchOp::RebaseStep(
+                RebaseAction::Continue,
+                _
+            ))
+        )));
         match action {
             RebaseAction::Abort => choose_action(&mut app, |a| {
-                matches!(a, Action::RebaseStep(RebaseAction::Abort, _))
+                matches!(
+                    a,
+                    Action::Branch(crate::branches::BranchOp::RebaseStep(
+                        RebaseAction::Abort,
+                        _
+                    ))
+                )
             }),
             RebaseAction::Skip => {
                 choose_action(&mut app, |a| {
-                    matches!(a, Action::RebaseStep(RebaseAction::Skip, _))
+                    matches!(
+                        a,
+                        Action::Branch(crate::branches::BranchOp::RebaseStep(
+                            RebaseAction::Skip,
+                            _
+                        ))
+                    )
                 });
                 assert!(screen(&app, 120).contains(&format!("Skip {}", &conflicting[..8])));
                 key(&mut app, Esc);
                 assert!(app.repo.pending_rebase(&Job::default()).unwrap().is_some());
                 choose_action(&mut app, |a| {
-                    matches!(a, Action::RebaseStep(RebaseAction::Skip, _))
+                    matches!(
+                        a,
+                        Action::Branch(crate::branches::BranchOp::RebaseStep(
+                            RebaseAction::Skip,
+                            _
+                        ))
+                    )
                 });
             }
             RebaseAction::Continue => {
@@ -193,12 +215,29 @@ fn paused_rebase_can_abort_skip_or_continue_after_reopening() {
                 key(&mut app, Char(' '));
                 until(&mut app, &rx, |a| {
                     !a.index_busy
-                        && a.actions()
-                            .iter()
-                            .any(|op| matches!(op, Action::RebaseStep(RebaseAction::Continue, _)))
+                        && a.actions().iter().any(|op| {
+                            matches!(
+                                op,
+                                Action::Branch(crate::branches::BranchOp::RebaseStep(
+                                    RebaseAction::Continue,
+                                    _
+                                ))
+                            )
+                        })
                 });
+                assert!(!app.actions().iter().any(|a| matches!(a, Action::Commit)));
+                key(&mut app, Char('c'));
+                assert!(app.popup.is_none() && app.pending_change.is_none());
+                assert!(app.notice.as_deref().unwrap().contains("Continue rebase"));
+                f.git(&["config", "user.name", "Resolving Committer"]);
                 choose_action(&mut app, |a| {
-                    matches!(a, Action::RebaseStep(RebaseAction::Continue, _))
+                    matches!(
+                        a,
+                        Action::Branch(crate::branches::BranchOp::RebaseStep(
+                            RebaseAction::Continue,
+                            _
+                        ))
+                    )
                 });
             }
         }
@@ -213,6 +252,10 @@ fn paused_rebase_can_abort_skip_or_continue_after_reopening() {
                 assert_eq!(f.git(&["show", "HEAD:file"]), "main");
             }
             RebaseAction::Continue => {
+                assert_eq!(
+                    f.git(&["show", "-s", "--format=%an %s", "HEAD^"]),
+                    "An Author Change file on topic"
+                );
                 assert_eq!(f.git(&["rev-parse", "HEAD~2"]), main);
                 assert_eq!(f.git(&["show", "HEAD:file"]), "resolved");
             }
@@ -248,9 +291,7 @@ fn pull_rebase_recovery_tracks_the_current_commit_in_its_linked_worktree() {
     let (mut app, rx) = linked.app();
     until(&mut app, &rx, |a| a.status.is_some());
     key(&mut app, Char('s'));
-    let pull = app.pending_change.take().unwrap();
-    let outcome = pull.run(&app.repo);
-    app.finish_change(pull, outcome);
+    apply_branch(&mut app);
     assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("Rebase paused")));
     assert!(
         Repo::discover(f.root())
@@ -261,8 +302,16 @@ fn pull_rebase_recovery_tracks_the_current_commit_in_its_linked_worktree() {
     );
 
     key(&mut app, Esc);
+    until(&mut app, &rx, |a| {
+        a.status
+            .as_ref()
+            .is_some_and(|s| s.pending_rebase.is_some())
+    });
     choose_action(&mut app, |a| {
-        matches!(a, Action::RebaseStep(RebaseAction::Skip, _))
+        matches!(
+            a,
+            Action::Branch(crate::branches::BranchOp::RebaseStep(RebaseAction::Skip, _))
+        )
     });
     // A shell advances to the next conflicting patch while the confirmation is open.
     assert!(
@@ -288,7 +337,13 @@ fn pull_rebase_recovery_tracks_the_current_commit_in_its_linked_worktree() {
             == Some(&topic)
     });
     choose_action(&mut app, |a| {
-        matches!(a, Action::RebaseStep(RebaseAction::Abort, _))
+        matches!(
+            a,
+            Action::Branch(crate::branches::BranchOp::RebaseStep(
+                RebaseAction::Abort,
+                _
+            ))
+        )
     });
     apply_branch(&mut app);
     assert!(app.popup.is_none());

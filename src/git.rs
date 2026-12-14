@@ -77,11 +77,24 @@ pub struct Status {
     pub branch: String,
     pub remote: Option<String>,
     pub tracking: Option<String>,
+    pub pull_source: Option<crate::changes::PullSource>,
     pub divergence: Option<String>,
     pub unborn: bool,
     pub pending_merge: Option<PendingMerge>,
     pub pending_rebase: Option<crate::rebase::PendingRebase>,
     pub files: Vec<(Side, File)>,
+}
+
+impl Status {
+    pub fn require_clean(&self, operation: &str) -> Result<()> {
+        if let Some((_, file)) = self.files.iter().find(|(_, f)| f.status != '?') {
+            bail!(
+                "Commit or stash changes to {} before {operation}.",
+                file.name()
+            );
+        }
+        Ok(())
+    }
 }
 
 fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
@@ -318,12 +331,27 @@ impl Repo {
         }
         if let Some(branch) = local_branch {
             let mut key = OsString::from("branch.");
-            key.push(branch);
+            key.push(&branch);
             key.push(".remote");
             let mut cmd = self.cmd(&["config", "--default", "", "--get"]);
             cmd.arg(key);
             let name = job.bytes(cmd)?;
             let name = name.strip_suffix(b"\n").unwrap_or(&name);
+            if status.tracking.is_some() && !name.is_empty() {
+                let mut reference = OsString::from("refs/heads/");
+                reference.push(&branch);
+                let mut query = self.cmd(&["for-each-ref", "--format=%(upstream:remoteref)"]);
+                query.arg(reference);
+                let upstream = job.bytes(query)?;
+                let upstream = upstream.strip_suffix(b"\n").unwrap_or(&upstream);
+                if !upstream.is_empty() {
+                    status.pull_source = Some(crate::changes::PullSource {
+                        local: branch,
+                        remote: path(name).into(),
+                        reference: path(upstream).into(),
+                    });
+                }
+            }
             if !name.is_empty() && name != b"." {
                 status.remote = Some(label(&string(name)));
             }

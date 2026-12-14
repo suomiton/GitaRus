@@ -2,13 +2,13 @@ mod working_tree;
 
 use crate::branch_list::{BranchDialog, BranchList};
 use crate::branches::{BranchKey, BranchOp, Branches};
-use crate::changes::{ChangeOp, Draft, Outgoing};
+use crate::changes::{Draft, Outgoing};
 use crate::git::{
     Commit, Comparison, Detail, File, PREVIEW_BYTES, Patch, Repo, Row, Search, Side, Source, Status,
 };
 use crate::integration::{Integration, IntegrationKind};
 use crate::process::Job;
-use crate::rebase::{PendingRebase, RebaseAction};
+use crate::rebase::RebaseAction;
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
 use std::collections::BTreeSet;
@@ -181,10 +181,7 @@ pub enum Action {
     PublishBranch(String),
     CheckoutBranch,
     DeleteBranch,
-    Integrate(Box<Integration>),
-    RebaseStep(RebaseAction, Box<PendingRebase>),
-    ContinueMerge(crate::git::PendingMerge),
-    AbortMerge(crate::git::PendingMerge),
+    Branch(BranchOp),
     FindBranch,
     FetchBranches(Option<String>),
     Scope,
@@ -215,10 +212,8 @@ impl Action {
             Self::PublishBranch(r) => format!("Create branch on {r}…"),
             Self::CreateBranch => "Create local branch…".into(),
             Self::CheckoutBranch => "Check out branch…".into(),
-            Self::Integrate(op) => format!("{}…", op.description()),
-            Self::RebaseStep(action, _) => format!("{}…", action.title()),
-            Self::ContinueMerge(_) => "Continue merge…".into(),
-            Self::AbortMerge(_) => "Abort merge…".into(),
+            Self::Branch(BranchOp::Integrate(op)) => format!("{}…", op.description()),
+            Self::Branch(op) => format!("{}…", op.title()),
             Self::DeleteBranch => "Delete branch…".into(),
             Self::FindBranch => "Search branches…".into(),
             Self::FetchBranches(_) if app.view.is_history() => "Fetch all remotes…".into(),
@@ -340,7 +335,7 @@ pub struct App {
     outgoing_limit: usize,
     pub outgoing_error: Option<String>,
     pub notice: Option<String>,
-    pub pending_change: Option<ChangeOp>,
+    pub pending_change: Option<Draft>,
     pub pending_editor: Option<PathBuf>,
     solo_shift: Option<ModifierKeyCode>,
     pub branches: BranchList,
@@ -677,38 +672,7 @@ impl App {
     pub fn finish_branch(&mut self, mut dialog: BranchDialog, result: Result<Option<BranchKey>>) {
         match result {
             Ok(target) => {
-                let message = match &dialog.operation {
-                    BranchOp::Fetch(remote) => format!(
-                        "Fetched from {}",
-                        remote.as_deref().unwrap_or("all configured remotes")
-                    ),
-                    BranchOp::Publish { remote, name, .. } => format!("Published {remote}/{name}"),
-                    BranchOp::Create { name, .. } => format!("Created {name}"),
-                    BranchOp::Checkout { local, .. } => {
-                        format!("Checked out {}", local.to_string_lossy())
-                    }
-                    BranchOp::Integrate(op) => match op.kind {
-                        IntegrationKind::Merge => format!(
-                            "Merged {} into {}",
-                            op.selected.display(),
-                            op.current.display()
-                        ),
-                        IntegrationKind::Rebase => format!(
-                            "Rebased {} onto {}",
-                            op.current.display(),
-                            op.selected.display()
-                        ),
-                    },
-                    BranchOp::RebaseStep(action, _) => match action {
-                        RebaseAction::Continue => "Continued rebase",
-                        RebaseAction::Skip => "Skipped rebase commit",
-                        RebaseAction::Abort => "Rebase aborted",
-                    }
-                    .into(),
-                    BranchOp::ContinueMerge(_) => "Merge completed".into(),
-                    BranchOp::AbortMerge(_) => "Merge aborted".into(),
-                    BranchOp::Remove(b) => format!("Deleted {}", b.display()),
-                };
+                let message = dialog.operation.success_message();
                 if self.view != View::Branches {
                     self.notice = Some(message);
                 } else {
@@ -719,15 +683,7 @@ impl App {
                 }
                 self.branches.select_after = target;
             }
-            Err(e)
-                if matches!(
-                    dialog.operation,
-                    BranchOp::Integrate(_)
-                        | BranchOp::RebaseStep(_, _)
-                        | BranchOp::ContinueMerge(_)
-                        | BranchOp::AbortMerge(_)
-                ) =>
-            {
+            Err(e) if dialog.operation.show_error_popup() => {
                 self.popup = Some(Popup::ChangeError(format!("{e:#}")));
             }
             Err(e) => {
@@ -749,8 +705,12 @@ impl App {
                 .iter()
                 .all(|(side, _)| *side != Side::Conflicted);
             if let Some(state) = rebase {
-                let mut add =
-                    |step| actions.push(Action::RebaseStep(step, Box::new(state.clone())));
+                let mut add = |step| {
+                    actions.push(Action::Branch(BranchOp::RebaseStep(
+                        step,
+                        Box::new(state.clone()),
+                    )))
+                };
                 if resolved {
                     add(RebaseAction::Continue);
                 }
@@ -760,9 +720,9 @@ impl App {
                 add(RebaseAction::Abort);
             } else if let Some(merge) = &status.pending_merge {
                 if resolved {
-                    actions.push(Action::ContinueMerge(merge.clone()));
+                    actions.push(Action::Branch(BranchOp::ContinueMerge(merge.clone())));
                 }
-                actions.push(Action::AbortMerge(merge.clone()));
+                actions.push(Action::Branch(BranchOp::AbortMerge(merge.clone())));
             }
         }
         if self.view == View::Changes {
@@ -774,7 +734,7 @@ impl App {
                     Action::EditFile,
                 ]);
             }
-            if self.has_staged() {
+            if rebase.is_none() && self.has_staged() {
                 actions.push(Action::Commit);
             }
             actions.extend([Action::Outgoing, Action::Push, Action::Pull]);
@@ -789,11 +749,11 @@ impl App {
                     && let (Some(selected), Some(current)) = (selected, self.branches.current())
                 {
                     for kind in [IntegrationKind::Merge, IntegrationKind::Rebase] {
-                        actions.push(Action::Integrate(Box::new(Integration {
+                        actions.push(Action::Branch(BranchOp::Integrate(Box::new(Integration {
                             kind,
                             selected: selected.clone(),
                             current: current.clone(),
-                        })));
+                        }))));
                     }
                 }
             }
@@ -856,18 +816,35 @@ impl App {
             Action::Mark => self.toggle_mark(),
             Action::Section => self.switch_section(),
             Action::Commit => {
-                if self.has_staged() {
+                if self
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| s.pending_rebase.is_some())
+                {
+                    self.notice =
+                        Some("Use F1 → Continue rebase to commit the staged resolution.".into());
+                } else if self.has_staged() {
                     self.popup = Some(Popup::Commit(Draft::default()));
                 } else {
                     self.notice = Some("Stage files before committing".into());
                 }
             }
             Action::Push => {
-                self.pending_change = Some(ChangeOp::Push(
-                    self.outgoing.as_ref().and_then(|o| o.target.clone()),
-                ))
+                if let Some(target) = self.outgoing.as_ref().and_then(|o| o.target.clone()) {
+                    self.branch_dialog(BranchOp::Push(target));
+                } else {
+                    self.notice = Some("Review a push destination in Unpushed first.".into());
+                }
             }
-            Action::Pull => self.pending_change = Some(ChangeOp::Pull),
+            Action::Pull => {
+                if let Some(source) = self.status.as_ref().and_then(|s| s.pull_source.clone()) {
+                    self.branch_dialog(BranchOp::Pull(source));
+                } else {
+                    self.notice = Some(
+                        "Pull requires a configured upstream. Refresh Changes to review it.".into(),
+                    );
+                }
+            }
             Action::Outgoing => self.popup = Some(Popup::Outgoing(0)),
             Action::PublishBranch(remote) => {
                 let op = BranchOp::Publish {
@@ -896,21 +873,18 @@ impl App {
                     self.branch_dialog(self.branches.checkout(b.clone()));
                 }
             }
-            Action::Integrate(op) => {
-                let preview = op.clone();
-                self.integration_task.start(
-                    &self.repo,
-                    &self.tx,
-                    move |r, j| preview.preview(&r, j),
-                    Msg::IntegrationPreview,
-                );
-                self.branch_dialog(BranchOp::Integrate(op));
+            Action::Branch(operation) => {
+                if let BranchOp::Integrate(op) = &operation {
+                    let preview = op.clone();
+                    self.integration_task.start(
+                        &self.repo,
+                        &self.tx,
+                        move |r, j| preview.preview(&r, j),
+                        Msg::IntegrationPreview,
+                    );
+                }
+                self.branch_dialog(operation);
             }
-            Action::RebaseStep(action, state) => {
-                self.branch_dialog(BranchOp::RebaseStep(action, state))
-            }
-            Action::ContinueMerge(head) => self.branch_dialog(BranchOp::ContinueMerge(head)),
-            Action::AbortMerge(head) => self.branch_dialog(BranchOp::AbortMerge(head)),
             Action::DeleteBranch => {
                 if let Some(b) = self.branches.branch() {
                     self.branch_dialog(BranchOp::Remove(b.clone()));
@@ -1096,7 +1070,7 @@ impl App {
         {
             return;
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == Char('c') {
+        if key.modifiers == KeyModifiers::CONTROL && key.code == Char('c') {
             self.quit = true;
             return;
         }
@@ -1104,9 +1078,7 @@ impl App {
             match popup {
                 Popup::Commit(mut draft) => match key.code {
                     Esc => {}
-                    Enter if !draft.message.trim().is_empty() => {
-                        self.pending_change = Some(ChangeOp::Commit(draft))
-                    }
+                    Enter if !draft.message.trim().is_empty() => self.pending_change = Some(draft),
                     code => {
                         if code == Enter {
                             draft.error = Some("Enter a commit message".into());
@@ -1162,8 +1134,12 @@ impl App {
                         self.popup = Some(Popup::BranchAction(dialog));
                     }
                     Enter => {
-                        dialog.apply_input();
-                        self.pending_branch = Some(dialog);
+                        if let Err(message) = dialog.apply_input() {
+                            dialog.error = Some(message.into());
+                            self.popup = Some(Popup::BranchAction(dialog));
+                        } else {
+                            self.pending_branch = Some(dialog);
+                        }
                     }
                     code => {
                         if let Some(value) = &mut dialog.input {
@@ -1188,6 +1164,9 @@ impl App {
                     }
                 },
             }
+            return;
+        }
+        if matches!(key.code, Char(_)) && !key.modifiers.is_empty() {
             return;
         }
         self.notice = None;

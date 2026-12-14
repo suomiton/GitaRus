@@ -166,7 +166,7 @@ fn run() -> Result<()> {
                                 let outcome = dialog.operation.run(&repo);
                                 app.finish_branch(dialog, outcome);
                             } else if let Some(op) = app.pending_change.take() {
-                                let outcome = op.run(&repo);
+                                let outcome = op.commit(&repo);
                                 app.finish_change(op, outcome);
                             }
                             drop(region);

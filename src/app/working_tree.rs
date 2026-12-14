@@ -1,4 +1,4 @@
-use super::{App, ChangeOp, Focus, Job, Msg, Outcome, Popup, Side, Status, View, shifted};
+use super::{App, Draft, Focus, Job, Msg, Outcome, Popup, Side, Status, View, shifted};
 use anyhow::Result;
 use crossterm::event::KeyCode;
 use std::thread;
@@ -113,16 +113,13 @@ impl App {
             let _ = tx.send(Msg::Index(result, status));
         });
     }
-    pub fn finish_change(&mut self, op: ChangeOp, result: Result<String>) {
+    pub fn finish_change(&mut self, mut draft: Draft, result: Result<String>) {
         match result {
             Ok(message) => self.notice = Some(message),
-            Err(error) => match op {
-                ChangeOp::Commit(mut draft) => {
-                    draft.error = Some(format!("{error:#}"));
-                    self.popup = Some(Popup::Commit(draft));
-                }
-                _ => self.popup = Some(Popup::ChangeError(format!("{error:#}"))),
-            },
+            Err(error) => {
+                draft.error = Some(format!("{error:#}"));
+                self.popup = Some(Popup::Commit(draft));
+            }
         }
         self.sync_status();
         self.refresh_history();

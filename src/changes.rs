@@ -38,58 +38,74 @@ pub struct Draft {
     pub error: Option<String>,
 }
 
-pub enum ChangeOp {
-    Commit(Draft),
-    Push(Option<PushTarget>),
-    Pull,
+#[derive(Clone, PartialEq, Eq)]
+pub struct PullSource {
+    pub local: OsString,
+    pub remote: OsString,
+    pub reference: OsString,
 }
 
-impl ChangeOp {
-    pub fn run(&self, repo: &Repo) -> Result<String> {
-        match self {
-            Self::Commit(draft) => {
-                ensure!(!draft.message.trim().is_empty(), "Enter a commit message");
-                let mut cmd = repo.cmd(&["commit", "-m"]);
-                cmd.arg(&draft.message);
-                run_write(cmd)?;
-                Ok("Committed staged changes".into())
-            }
-            Self::Push(reviewed) => {
-                let current = repo.outgoing(&Job::default(), 0)?;
-                let target = current
-                    .target
-                    .context(current.note.unwrap_or_else(|| "No push destination".into()))?;
-                ensure!(
-                    reviewed.as_ref().is_none_or(|expected| expected == &target),
-                    "Push destination changed. Review Changes and try again."
-                );
-                let mut cmd = repo.cmd(&["push", "--no-follow-tags"]);
-                if target.set_upstream {
-                    cmd.arg("--set-upstream");
-                }
-                let mut spec = target.local.clone();
-                spec.push(":");
-                spec.push(&target.destination);
-                cmd.arg("--").arg(&target.remote).arg(spec);
-                run_write(cmd)?;
-                Ok(format!("Pushed to {}", target.display()))
-            }
-            Self::Pull => {
-                let status = repo.status(&Job::default())?;
-                if let Some((_, file)) = status.files.iter().find(|(_, f)| f.status != '?') {
-                    anyhow::bail!(
-                        "Commit or stash changes to {} before pulling with rebase.",
-                        file.name()
-                    );
-                }
-                ensure!(
-                    status.tracking.is_some(),
-                    "Set an upstream branch before pulling with rebase."
-                );
-                repo.run_rebase_step(repo.cmd(&["pull", "--rebase", "--no-autostash"]))?;
-                Ok("Pulled with rebase".into())
-            }
+impl PullSource {
+    pub fn description(&self) -> String {
+        format!(
+            "Rebase {} onto {} from {}?",
+            self.local.to_string_lossy(),
+            self.reference.to_string_lossy(),
+            self.remote.to_string_lossy()
+        )
+    }
+
+    pub fn pull(&self, repo: &Repo) -> Result<()> {
+        let status = repo.status(&Job::default())?;
+        ensure!(
+            status.pull_source.as_ref() == Some(self),
+            "Pull source or local branch changed. Review Changes again."
+        );
+        status.require_clean("pulling with rebase")?;
+        let mut cmd = repo.cmd(&["pull", "--rebase", "--no-autostash", "--"]);
+        cmd.arg(&self.remote).arg(&self.reference);
+        repo.run_rebase_step(cmd)
+    }
+}
+
+impl PushTarget {
+    pub fn description(&self) -> String {
+        format!(
+            "Push {} to {}?",
+            self.local.to_string_lossy(),
+            self.display()
+        )
+    }
+
+    pub fn push(&self, repo: &Repo) -> Result<()> {
+        let current = repo.outgoing(&Job::default(), 0)?;
+        ensure!(
+            current.target.as_ref() == Some(self),
+            "Push destination changed. Review Changes and try again."
+        );
+        let mut cmd = repo.cmd(&["push", "--no-follow-tags"]);
+        if self.set_upstream {
+            cmd.arg("--set-upstream");
         }
+        let mut spec = self.local.clone();
+        spec.push(":");
+        spec.push(&self.destination);
+        cmd.arg("--").arg(&self.remote).arg(spec);
+        run_write(cmd)
+    }
+}
+
+impl Draft {
+    pub fn commit(&self, repo: &Repo) -> Result<String> {
+        ensure!(!self.message.trim().is_empty(), "Enter a commit message");
+        ensure!(
+            repo.pending_rebase(&Job::default())?.is_none(),
+            "Use F1 → Continue rebase to commit the staged resolution."
+        );
+        let mut cmd = repo.cmd(&["commit", "-m"]);
+        cmd.arg(&self.message);
+        run_write(cmd)?;
+        Ok("Committed staged changes".into())
     }
 }
 

@@ -144,6 +144,8 @@ impl Repo {
 
 #[derive(Clone)]
 pub enum BranchOp {
+    Push(crate::changes::PushTarget),
+    Pull(crate::changes::PullSource),
     Fetch(Option<String>),
     Publish {
         base: Option<Branch>,
@@ -167,8 +169,57 @@ pub enum BranchOp {
 }
 
 impl BranchOp {
+    pub fn success_message(&self) -> String {
+        match self {
+            Self::Push(target) => format!("Pushed to {}", target.display()),
+            Self::Pull(_) => "Pulled with rebase".into(),
+            Self::Fetch(remote) => format!(
+                "Fetched from {}",
+                remote.as_deref().unwrap_or("all configured remotes")
+            ),
+            Self::Publish { remote, name, .. } => format!("Published {remote}/{name}"),
+            Self::Create { name, .. } => format!("Created {name}"),
+            Self::Checkout { local, .. } => {
+                format!("Checked out {}", local.to_string_lossy())
+            }
+            Self::Integrate(op) => match op.kind {
+                crate::integration::IntegrationKind::Merge => format!(
+                    "Merged {} into {}",
+                    op.selected.display(),
+                    op.current.display()
+                ),
+                crate::integration::IntegrationKind::Rebase => format!(
+                    "Rebased {} onto {}",
+                    op.current.display(),
+                    op.selected.display()
+                ),
+            },
+            Self::RebaseStep(action, _) => match action {
+                RebaseAction::Continue => "Continued rebase",
+                RebaseAction::Skip => "Skipped rebase commit",
+                RebaseAction::Abort => "Rebase aborted",
+            }
+            .into(),
+            Self::ContinueMerge(_) => "Merge completed".into(),
+            Self::AbortMerge(_) => "Merge aborted".into(),
+            Self::Remove(b) => format!("Deleted {}", b.display()),
+        }
+    }
+    pub fn show_error_popup(&self) -> bool {
+        matches!(
+            self,
+            Self::Push(_)
+                | Self::Pull(_)
+                | Self::Integrate(_)
+                | Self::RebaseStep(..)
+                | Self::ContinueMerge(_)
+                | Self::AbortMerge(_)
+        )
+    }
     pub fn title(&self) -> &'static str {
         match self {
+            Self::Push(_) => "Push branch",
+            Self::Pull(_) => "Pull with rebase",
             Self::Fetch(_) => "Fetch branches",
             Self::Publish { .. } => "Create branch on remote",
             Self::Create { unborn: true, .. } => "Create and check out first branch",
@@ -184,6 +235,8 @@ impl BranchOp {
     }
     pub fn description(&self) -> String {
         match self {
+            Self::Push(target) => target.description(),
+            Self::Pull(source) => source.description(),
             Self::Fetch(remote) => format!(
                 "Fetch from {}",
                 remote.as_deref().unwrap_or("all configured remotes")
@@ -208,13 +261,15 @@ impl BranchOp {
             }
             Self::AbortMerge(_) => "Abort this merge and discard its conflict resolutions?".into(),
             Self::Remove(b) => match &b.remote {
-                Some(r) => format!("Delete {} from the remote {r}?", b.name.to_string_lossy()),
+                Some(r) => format!("Type {} to delete it from {r}.", b.display()),
                 None => format!("Delete local branch {}?", b.display()),
             },
         }
     }
     pub fn run(&self, repo: &Repo) -> Result<Option<BranchKey>> {
         match self {
+            Self::Push(target) => target.push(repo).map(|()| None),
+            Self::Pull(source) => source.pull(repo).map(|()| None),
             Self::Fetch(remote) => {
                 let mut cmd = repo.cmd(&["fetch"]);
                 if let Some(name) = remote {

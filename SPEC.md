@@ -53,9 +53,9 @@ Moving the highlight updates the preview. Repository actions have context-specif
 
 A partially staged file appears in both lists. Each row opens its own patch. Show old and new paths for renames and an explicit file-change summary for binary files. Preserve the selected path across refreshes when it still exists.
 
-Space updates the index for the highlighted file, or for the files marked with x in that section. Unstaging preserves the working copy. Review staged patches in Changes and press c to write a message. The commit dialog summarizes the staged files, accepts a subject and optional body, and submits on Enter. Esc discards the draft. A failed hook or signing step keeps the draft available and shows Git’s error.
+Space updates the index for the highlighted file, or for the files marked with x in that section. Unstaging preserves the working copy. Review staged patches in Changes and press c to write a message. The commit dialog summarizes the staged files, accepts a subject and optional body, and submits on Enter. Esc asks before discarding a nonempty draft. A failed hook or signing step keeps the draft available and shows Git’s error.
 
-Display unpushed commits above the files and use the local record of the push destination for the comparison. The p shortcut pushes only the checked-out branch. The s shortcut pulls with rebase from its upstream and disables automatic stashing. Git reports any untracked paths that would be overwritten.
+Display unpushed commits above the files and use the local record of the push destination for the comparison. The p shortcut confirms the checked-out branch and its reviewed push destination. The s shortcut confirms the upstream and pulls with rebase with automatic stashing disabled. Git reports any untracked paths that would be overwritten.
 
 ## History and search
 
@@ -72,9 +72,9 @@ Keep the checked-out branch and its configured tracking remote in the header acr
 | Action | Behavior |
 | --- | --- |
 | Create or switch branch | Create locally or on a named remote from the selected commit. Remote creation requires an unused destination or an identical tip. Check out remote branches through a local tracking branch. Surface Git’s explanation if local edits prevent the switch. |
-| Delete branch | Confirm the selected local or remote target. Use Git’s merged-branch check locally. On a remote, require its tip to match the selected remote-tracking commit. |
+| Delete branch | Confirm the selected local or remote target. Use Git’s merged-branch check locally. On a remote, require the user to type the full remote/branch name and require its tip to match the selected remote-tracking commit. |
 | Fetch | Fetch the selected remote or all configured fetch targets. Refresh refs and the graph as results arrive. |
-| Merge | With `feature/login` checked out, label the action **Merge upstream/main into feature/login**. Preview incoming commits and fast-forward eligibility, then run Git’s merge. |
+| Merge | With `feature/login` checked out, label the action **Merge upstream/main into feature/login**. Preview incoming commits and fast-forward eligibility, then require a clean tracked working tree before running Git’s merge. |
 | Rebase | Label the same selection **Rebase feature/login onto upstream/main**. Preview the commits expected to replay and identify that replayed commits get new IDs. |
 | Pull | Preselect the configured upstream and pull strategy when available. Show the source and offer merge, rebase, or fast-forward only. A one-time source choice leaves tracking configuration intact. |
 | Push | Show local branch, destination remote, and destination branch. Honor the configured push destination, including when it differs from the pull source. A rejection stays visible with Git’s explanation. |
@@ -83,7 +83,7 @@ If a branch has no upstream, open the source picker for pull. Offer **Set as ups
 
 ### Interrupted operations and conflicts
 
-Read Git’s merge or rebase state on launch, after commands, and on refresh. A paused operation takes precedence over the normal landing view. Identify the operation, conflicted paths, and current replayed commit where applicable. The user can inspect a conflict, open the file in their editor, review the resolution, and stage it. Offer **Continue** when the index has no unresolved entries, **Abort** for either operation, and **Skip this commit** during a rebase. Pull with rebase enters this same flow. Reopening GitaRus halfway through must recover the available actions from the worktree.
+Read Git’s merge, rebase, cherry-pick, revert, or am state on launch, after commands, and on refresh. A paused operation takes precedence over the normal landing view. Identify the operation, conflicted paths, and current replayed commit where applicable. The user can inspect a conflict, open the file in their editor, review the resolution, and stage it. Offer **Continue** when the index has no unresolved entries, **Abort** for either operation, and **Skip this commit** during a rebase. Pull with rebase enters this same flow. Reopening GitaRus halfway through must recover the available actions from the worktree.
 
 ## Implementation and delivery
 

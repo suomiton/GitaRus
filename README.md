@@ -16,11 +16,13 @@ Open an existing Git working tree or any of its subdirectories and run:
 gitarus
 ```
 
+GitaRus uses your terminal’s palette and background. Set `NO_COLOR=1` for monochrome output. A double border identifies the focused pane.
+
 The header shows your checked-out branch and its tracking remote on every tab. A branch without a configured remote shows **Remote none**. During a rebase, the header identifies the branch being rebased. A detached HEAD outside a rebase shows its commit ID.
 
 ## Review a change
 
-**Changes** opens with staged and unstaged files listed separately. Select either entry for a partially staged file to see the corresponding patch. Untracked text files show their contents as additions. Conflicted files have their own section.
+**Changes** opens with staged and unstaged files listed separately. Select either entry for a partially staged file to see the corresponding patch. Press `Enter` on an untracked folder to list its files. Select an untracked text file to preview it as additions. Conflicted files have their own section with Git’s two-letter status codes. When Git’s diff check finds conflict markers or whitespace errors in a resolution, GitaRus asks before staging it.
 
 Press `e` on a file to open its working copy in your editor. This also works from the patch preview and through **F1 → Open file in editor**. Editing a staged file leaves the staged snapshot intact. Close the terminal editor or switch back from a graphical editor to review your changes.
 
@@ -28,15 +30,15 @@ GitaRus checks `VISUAL`, `EDITOR`, and `GIT_EDITOR` in that order, then your glo
 
 Press `Space` to stage the highlighted file or unstage it from the Staged section. To work with several files, mark them with `x` and press `Space` once. Marks apply to the current section. Tap `Shift` to jump to the next section with files. `F4` does the same in terminals that don’t report Shift on its own.
 
-Once you have staged changes, press `c` to write a commit message. `F3` inserts a newline for a longer message. You can also paste a multiline message. Press `Enter` to commit or `Esc` to cancel. If Git rejects the commit, you can edit the draft and retry.
+Once you have staged changes, press `c` to write a commit message. `F3` inserts a newline for a longer message. You can also paste a multiline message and use ↑ or ↓ to edit another line. Press `Enter` to commit. If you press `Esc` or `Ctrl+C` with a draft open, confirm with `Enter` to discard the message or press `Esc` to keep editing. If Git rejects the commit, you can edit the draft and retry.
 
-**Unpushed** sits above the file list and shows commit subjects alongside their short hashes. It compares your branch with the local record of its push destination. Open **F1 → View unpushed commits** to scroll the full list. Press `p` to push the current branch to the destination shown. A first push sets upstream tracking when the branch has none.
+**Unpushed** sits above the file list and shows commit subjects alongside their short hashes. It compares your branch with the local record of its push destination. Open **F1 → View unpushed commits** to scroll the full list. Once the destination has loaded, press `p` to review the local branch and destination. Press `Enter` to push or `Esc` to cancel. A first push sets upstream tracking when the branch has none.
 
-Press `s` in Changes to pull from the configured upstream with rebase. Commit or stash tracked changes first. Unrelated untracked files can stay in place. If an incoming change would overwrite one, Git stops and identifies the path.
+Press `s` in Changes to review the configured upstream, then `Enter` to pull with rebase. Commit or stash tracked changes first. Unrelated untracked files can stay in place. If an incoming change would overwrite one, Git stops and identifies the path.
 
 **History** shows the branch and merge graph. Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. Choose **F1 → Fetch all remotes** to update remote-tracking branches and refresh the graph in its current scope. **Show all branches** includes local branches and fetched remote branches, including ones you’ve never checked out.
 
-**Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
+**Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. Date fields accept calendar dates such as `2026-03-15` and Git expressions such as `2 weeks ago`. Press `Enter` on any field to search. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
 
 ## See what Git is doing
 
@@ -53,11 +55,12 @@ Use ↑ and ↓ to select a folder, then press `Enter` to expand or collapse it.
 - Press `n` to create a local branch from the selected branch. Before the first commit, the dialog lets you name and check out the initial branch.
 - To create a branch on a server, choose **Create branch on** with the destination remote in its name. The new remote branch starts at the selected commit. Your working tree stays on its current branch.
 - Select a branch and press `Enter` for its actions. **Check out branch** switches the working tree. For a remote branch, you can choose the local tracking branch name.
-- To merge, check out the destination branch, highlight a local or fetched source branch, then press `Enter` and choose **Merge … into …**. Review the incoming commits and fast-forward status, then press `Enter` to merge or `Esc` to cancel. A remote-tracking source uses its last fetched commit.
+- To merge, commit or stash tracked changes, check out the destination branch, highlight a local or fetched source branch, then press `Enter` and choose **Merge … into …**. Review the incoming commits and fast-forward status, then press `Enter` to merge or `Esc` to cancel. A remote-tracking source uses its last fetched commit.
 - To rebase, check out the branch whose commits you want to replay, highlight the local or fetched branch to use as its new base, and press `Enter`. For example, choose **Rebase feature/login onto upstream/main**. The preview lists the commits Git expects to replay. Press `Enter` to confirm or `Esc` to cancel. Replayed commits get new IDs.
 - If a rebase pauses, resolve conflicts and stage the files with `Space` in **Changes**. Press `F1` in Changes or Branches and choose **Continue rebase**, **Skip this commit**, or **Abort rebase**. These actions also work after a pull with rebase or after reopening GitaRus.
 - If a merge pauses on conflicts, resolve the files in your editor and stage them with `Space` in **Changes**. Open `F1` in Changes or Branches and choose **Continue merge** to use the prepared merge message, or **Abort merge** to abandon the merge. These actions are also available after reopening the repository.
-- **Delete branch** names the target before you confirm. Local deletion uses Git’s merged-branch check. Remote deletion checks that the server’s branch still points to the commit you reviewed.
+- For an interrupted cherry-pick, revert, or `git am`, open `F1` in Changes or Branches to continue, skip the current step, or abort. Stage resolved files before continuing.
+- **Delete branch** names the target before you confirm. For a remote branch, type the full name shown, such as `origin/topic`. Local deletion uses Git’s merged-branch check. Remote deletion checks that the server’s branch still points to the commit you reviewed.
 - **Fetch branches** updates the selected remote. From a local branch it fetches all configured fetch targets. You can also reach these actions with `F1`.
 
 | Key | Action |

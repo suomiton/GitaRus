@@ -88,9 +88,11 @@ impl Console {
     pub fn end(&self) -> u64 {
         self.state.lock().unwrap().end
     }
+    pub fn acknowledge(&self) {
+        self.state.lock().unwrap().pending = false;
+    }
     pub fn tail(&self, end: Option<u64>, count: usize) -> Vec<Row> {
-        let mut s = self.state.lock().unwrap();
-        s.pending = false;
+        let s = self.state.lock().unwrap();
         let first = s.end - s.rows.len() as u64;
         let end = match end {
             Some(anchor) if anchor <= first => first.saturating_add(count as u64).min(s.end),

@@ -5,6 +5,7 @@ mod changes;
 mod console;
 mod editor;
 mod git;
+mod input;
 mod integration;
 mod process;
 mod rebase;
@@ -127,7 +128,9 @@ fn run() -> Result<()> {
         });
         read_next.send(())?;
         while !app.quit {
-            let frame = terminal.draw(|f| ui::draw(f, &app))?;
+            let mut offset = 0;
+            let frame = terminal.draw(|f| offset = ui::draw(f, &app))?;
+            app.console_offset = offset;
             let split = ui::panes_side_by_side(frame.area.width);
             let first = app.next_message(&rx)?;
             for msg in std::iter::once(first).chain(rx.try_iter()).take(128) {
@@ -148,7 +151,9 @@ fn run() -> Result<()> {
                             || app.pending_editor.is_some()
                         {
                             // Stop reading keys until the foreground command releases the terminal.
-                            let frame = terminal.draw(|f| ui::draw(f, &app))?;
+                            let frame = terminal.draw(|f| {
+                                ui::draw(f, &app);
+                            })?;
                             let [_, _, _, panel, footer] = ui::regions(frame.area, &app);
                             let mut repo = app.repo.clone();
                             terminal.show_cursor()?;

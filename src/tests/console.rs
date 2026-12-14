@@ -39,7 +39,9 @@ fn console_toggle_preserves_view_and_keeps_v_as_text_in_forms() {
     key(&mut app, Tab);
     key(&mut app, Char('s'));
     key(&mut app, Char('v'));
-    assert!(matches!(&app.popup, Some(Popup::Search(form)) if form.fields[0] == "v"));
+    assert!(
+        matches!(&app.popup, Some(Popup::Search(form)) if form.input(crate::app::Field::Text).unwrap().value == "v")
+    );
     assert!(app.console_open);
     key(&mut app, Esc);
     app.key(KeyEvent::new(PageUp, KeyModifiers::SHIFT), true);
@@ -138,6 +140,7 @@ fn console_streams_both_pipes_before_git_exits() {
     loop {
         rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap();
+        console.acknowledge();
         let rows = console.tail(None, 20);
         if rows
             .iter()

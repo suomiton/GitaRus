@@ -1,4 +1,4 @@
-use crate::app::{App, Focus, Form, Popup, View};
+use crate::app::{App, Field, Focus, Form, Popup, View};
 use crate::branch_list::{BranchDialog, BranchRow};
 use crate::branches::BranchOp;
 use crate::changes::Draft;
@@ -7,16 +7,25 @@ use crate::git::{File, Side, label};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
-const BG: Color = Color::Rgb(15, 17, 26);
-const BORDER: Color = Color::Rgb(66, 75, 100);
-const FG: Color = Color::Rgb(192, 202, 245);
-const DIM: Color = Color::Rgb(148, 157, 181);
-const BLUE: Color = Color::Rgb(130, 170, 255);
-const TEAL: Color = Color::Rgb(79, 214, 190);
-const GREEN: Color = Color::Rgb(158, 206, 106);
-const RED: Color = Color::Rgb(247, 118, 142);
-const GOLD: Color = Color::Rgb(224, 175, 104);
-const SELECT: Color = Color::Rgb(42, 52, 78);
+const BORDER: Color = Color::DarkGray;
+const FG: Color = Color::Reset;
+const DIM: Color = Color::Reset;
+const BLUE: Color = Color::Blue;
+const TEAL: Color = Color::Cyan;
+const GREEN: Color = Color::Green;
+const RED: Color = Color::Red;
+const GOLD: Color = Color::Yellow;
+
+fn apply_color_preference(buffer: &mut Buffer) {
+    static NO_COLOR: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()));
+    if *NO_COLOR {
+        for cell in &mut buffer.content {
+            cell.fg = Color::Reset;
+            cell.bg = Color::Reset;
+        }
+    }
+}
 
 fn text(s: impl Into<String>, color: Color) -> Span<'static> {
     Span::styled(s.into(), Style::default().fg(color))
@@ -24,7 +33,11 @@ fn text(s: impl Into<String>, color: Color) -> Span<'static> {
 fn panel(title: &str, focus: bool) -> Block<'_> {
     Block::new()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(if focus {
+            BorderType::Double
+        } else {
+            BorderType::Rounded
+        })
         .border_style(Style::default().fg(if focus { BLUE } else { BORDER }))
         .title(Span::styled(
             format!(" {title} "),
@@ -40,6 +53,17 @@ fn content(f: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
 fn note(f: &mut Frame, area: Rect, msg: &str, color: Color) {
     f.render_widget(
         Paragraph::new(msg).fg(color).wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn error_tail(f: &mut Frame, area: Rect, error: &str) {
+    let paragraph = Paragraph::new(error).fg(RED).wrap(Wrap { trim: false });
+    let offset = paragraph
+        .line_count(area.width)
+        .saturating_sub(area.height as usize);
+    f.render_widget(
+        paragraph.scroll((offset.min(u16::MAX as usize) as u16, 0)),
         area,
     );
 }
@@ -63,7 +87,9 @@ pub fn regions(area: Rect, app: &App) -> [Rect; 5] {
                 || (app.console_open
                     && (app.pending_change.is_some() || app.pending_branch.is_some()))
             {
-                2
+                2 + u16::from(
+                    app.notice.is_some() && app.view == View::Changes && app.popup.is_none(),
+                )
             } else {
                 1
             },
@@ -72,20 +98,20 @@ pub fn regions(area: Rect, app: &App) -> [Rect; 5] {
     .areas(area)
 }
 
-pub fn draw(f: &mut Frame, app: &App) {
+pub fn draw(f: &mut Frame, app: &App) -> usize {
     let area = f.area();
-    f.render_widget(Block::default().style(Style::default().bg(BG).fg(FG)), area);
     let [header, bar, body, console, footer] = regions(area, app);
-    if app.console_open {
-        let offset = draw_console(
+    let offset = if app.console_open {
+        draw_console(
             f.buffer_mut(),
             console,
             &app.repo.console,
             app.console_anchor,
-            app.console_offset.get(),
-        );
-        app.console_offset.set(offset);
-    }
+            app.console_offset,
+        )
+    } else {
+        0
+    };
     let name = app
         .repo
         .root
@@ -178,8 +204,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     } else {
         ""
     };
-    let footer_text = match &app.popup {
+    let mut footer_text = match &app.popup {
         Some(Popup::StageWarning(..)) => " Enter stage anyway   Esc cancel".into(),
+        Some(Popup::DiscardDraft { .. }) => " Enter discard   Esc keep editing".into(),
         Some(Popup::Commit(_)) => " Enter commit   F3 newline   Esc cancel".to_owned(),
         Some(Popup::ChangeError(_)) => " Enter / Esc close".to_owned(),
         Some(Popup::Outgoing(_)) => " ↑↓ scroll   PgUp/PgDn page   Esc close".to_owned(),
@@ -214,9 +241,8 @@ pub fn draw(f: &mut Frame, app: &App) {
             format!(" {name} in progress   F1 recovery actions   Tab views{edit_hint}")
         }
         None if app.view == View::Changes => {
-            let navigation = app.notice.as_deref().unwrap_or(hints);
             format!(
-                " Space stage/unstage   x mark   e edit   c commit   p push   s pull --rebase\n Tab views   F1 actions   v console   {navigation}"
+                " Space stage/unstage   x mark   e edit   c commit   p push   s pull --rebase\n Tab views   F1 actions   v console   {hints}"
             )
         }
         None => app.notice.as_ref().map_or_else(
@@ -224,6 +250,19 @@ pub fn draw(f: &mut Frame, app: &App) {
             |message| format!(" {message}"),
         ),
     };
+    if app.view == View::Changes && app.popup.is_none() {
+        if app
+            .status
+            .as_ref()
+            .and_then(|s| s.operation_name())
+            .is_some()
+        {
+            footer_text.push_str(&format!("\n Space stage/unstage   x mark   {hints}"));
+        }
+        if let Some(message) = &app.notice {
+            footer_text.push_str(&format!("\n {message}"));
+        }
+    }
     f.render_widget(Paragraph::new(footer_text).fg(DIM), footer);
     match &app.popup {
         Some(Popup::Actions(actions, i)) => {
@@ -248,12 +287,27 @@ pub fn draw(f: &mut Frame, app: &App) {
             let inner = content(f, outer, "Review conflicted files", true);
             note(f, inner, warning, GOLD);
         }
+        Some(Popup::DiscardDraft { quit, .. }) => {
+            let outer = centered(body, 52, 5);
+            f.render_widget(Clear, outer);
+            let inner = content(f, outer, "Discard commit draft?", true);
+            note(
+                f,
+                inner,
+                if *quit {
+                    "Enter discards your message and quits."
+                } else {
+                    "Enter discards your message."
+                },
+                FG,
+            );
+        }
         Some(Popup::Commit(draft)) => commit_dialog(f, body, app, draft),
         Some(Popup::ChangeError(error)) => {
             let outer = centered(body, 80, 14);
             f.render_widget(Clear, outer);
             let inner = content(f, outer, "Could not complete the operation", true);
-            note(f, inner, error, RED);
+            error_tail(f, inner, error);
         }
         Some(Popup::Outgoing(index)) => {
             let outer = centered(body, 88, body.height.saturating_sub(2));
@@ -265,6 +319,8 @@ pub fn draw(f: &mut Frame, app: &App) {
         Some(Popup::BranchFilter { .. }) => {}
         None => {}
     }
+    apply_color_preference(f.buffer_mut());
+    offset
 }
 
 fn draw_console(
@@ -355,8 +411,8 @@ impl LiveConsole {
         use std::io::Write;
         let area = self.0.area;
         let mut next = Buffer::empty(area);
-        next.set_style(area, Style::default().bg(BG).fg(FG));
         draw_console(&mut next, area, console, None, 0);
+        apply_color_preference(&mut next);
         let mut bytes = Vec::new();
         crossterm::queue!(bytes, SavePosition)?;
         CrosstermBackend::new(&mut bytes).draw(self.0.diff_iter(&next))?;
@@ -377,16 +433,16 @@ fn branch_list(f: &mut Frame, area: Rect, app: &App) {
     }
     let editing = matches!(app.popup, Some(Popup::BranchFilter { .. }));
     let [filter, rows, status] = Layout::vertical([
-        Constraint::Length(u16::from(editing || !list.filter.is_empty())),
+        Constraint::Length(u16::from(editing || !list.filter.value.is_empty())),
         Constraint::Fill(1),
         Constraint::Length(u16::from(list.notice.is_some())),
     ])
     .areas(inner);
-    if let Some(Popup::BranchFilter { cursor, .. }) = &app.popup {
-        let (left, right) = list.filter.split_at(*cursor);
+    if let Some(Popup::BranchFilter { .. }) = &app.popup {
+        let (left, right) = list.filter.parts();
         note(f, filter, &format!("Search  {left}▏{right}"), BLUE);
-    } else if !list.filter.is_empty() {
-        note(f, filter, &format!("Filter  {}", list.filter), BLUE);
+    } else if !list.filter.value.is_empty() {
+        note(f, filter, &format!("Filter  {}", list.filter.value), BLUE);
     }
     if let Some(msg) = &list.notice {
         note(f, status, msg, TEAL);
@@ -492,11 +548,11 @@ fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
     .areas(inner);
     note(f, desc, &dialog.operation.description(), FG);
     if let Some(value) = &dialog.input {
-        let (left, right) = value.split_at(dialog.cursor);
+        let (left, right) = value.parts();
         note(f, field, &format!("Branch name  {left}▏{right}"), BLUE);
     }
     if let Some(msg) = &dialog.error {
-        note(f, error, msg, RED);
+        error_tail(f, error, msg);
     }
 }
 fn commit_dialog(f: &mut Frame, area: Rect, app: &App, draft: &Draft) {
@@ -510,9 +566,9 @@ fn commit_dialog(f: &mut Frame, area: Rect, app: &App, draft: &Draft) {
     ])
     .areas(inner);
     if let Some(status) = &app.status {
-        let staged = status.files.partition_point(|(s, _)| *s == Side::Staged);
-        let mut names = status
-            .files
+        let range = status.section(Side::Staged);
+        let staged = range.len();
+        let mut names = status.files[range]
             .iter()
             .take(staged.min(4))
             .map(|(_, f)| f.name())
@@ -524,7 +580,7 @@ fn commit_dialog(f: &mut Frame, area: Rect, app: &App, draft: &Draft) {
         note(f, summary, &format!("Staged ({staged})  {names}"), TEAL);
     }
     let field = content(f, message, "Commit message", true);
-    let (left, right) = draft.message.split_at(draft.cursor);
+    let (left, right) = draft.message.parts();
     let row = left.bytes().filter(|b| *b == b'\n').count();
     let col = Line::from(left.rsplit('\n').next().unwrap_or("")).width();
     let scroll = |pos: usize, size: u16| {
@@ -538,7 +594,7 @@ fn commit_dialog(f: &mut Frame, area: Rect, app: &App, draft: &Draft) {
         field,
     );
     if let Some(msg) = &draft.error {
-        note(f, error, msg, RED);
+        error_tail(f, error, msg);
     }
 }
 
@@ -622,7 +678,7 @@ fn draw_rows(
         );
         let row = Rect::new(area.x, area.y + y as u16, area.width, 1);
         let style = if on {
-            Style::default().bg(SELECT)
+            Style::default().reversed()
         } else {
             Style::default()
         };
@@ -673,24 +729,22 @@ fn listing(f: &mut Frame, area: Rect, app: &App) {
             }
             let mut headings = Vec::with_capacity(3);
             let mut selected = app.index;
-            let mut start = 0;
             for (side, color) in [
                 (Side::Staged, TEAL),
                 (Side::Unstaged, GOLD),
                 (Side::Conflicted, RED),
             ] {
-                let end = status.files.partition_point(|(s, _)| *s <= side);
-                if end > start {
+                let range = status.section(side);
+                if !range.is_empty() {
                     headings.push((
-                        start + headings.len(),
-                        format!("{side:?}  {}", end - start),
+                        range.start + headings.len(),
+                        format!("{side}  {}", range.len()),
                         color,
                     ));
-                    if app.index >= start {
+                    if app.index >= range.start {
                         selected += 1;
                     }
                 }
-                start = end;
             }
             draw_rows(
                 f,
@@ -829,7 +883,7 @@ fn preview(f: &mut Frame, area: Rect, app: &App) {
     let title = match app.view {
         View::Changes => app
             .working()
-            .map(|(side, file)| format!("{side:?} · {}", file.name())),
+            .map(|(side, file)| format!("{side} · {}", file.name())),
         _ => app.current_file().map(File::name),
     };
     let inner = content(f, area, title.as_deref().unwrap_or("Patch"), focus);
@@ -884,32 +938,41 @@ fn search(f: &mut Frame, area: Rect, form: &Form) {
     let inner = content(f, outer, "Search history", true);
     let [fields, hint] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
-    let names = ["Search in", "Text", "Author", "Since", "Until", "Path", ""];
-    draw_rows(f, fields, names.len(), form.row, true, |i| {
-        let value = match i {
-            0 => {
-                if form.changes {
-                    "‹ Changed lines ›".into()
-                } else {
-                    "‹ Commit message ›".into()
-                }
-            }
-            6 => "Run search".into(),
-            _ if i == form.row => {
-                let (a, b) = form.fields[i - 1].split_at(form.cursor);
-                format!("{a}▏{b}")
-            }
-            _ => form.fields[i - 1].clone(),
-        };
-        Line::from(vec![
-            text(format!("{:<11}", names[i]), DIM),
-            text(value, if i == 6 { TEAL } else { FG }),
-        ])
-    });
-    note(
+    draw_rows(
         f,
-        hint,
-        " ↑↓ field   ←→ edit   Enter search   Esc back",
-        DIM,
+        fields,
+        Field::ALL.len(),
+        form.field as usize,
+        true,
+        |i| {
+            let field = Field::ALL[i];
+            let value = match field {
+                Field::Mode if form.changes => "‹ Changed lines ›".into(),
+                Field::Mode => "‹ Commit message ›".into(),
+                Field::Submit => "Run search".into(),
+                _ => form.input(field).map_or_else(String::new, |input| {
+                    if field == form.field {
+                        let (left, right) = input.parts();
+                        format!("{left}▏{right}")
+                    } else {
+                        input.value.clone()
+                    }
+                }),
+            };
+            Line::from(vec![
+                text(format!("{:<11}", field.label()), DIM),
+                text(value, FG),
+            ])
+        },
     );
+    if let Some(error) = &form.error {
+        note(f, hint, error, RED);
+    } else {
+        note(
+            f,
+            hint,
+            " ↑↓ field   ←→ edit   Enter search   Esc back",
+            DIM,
+        );
+    }
 }

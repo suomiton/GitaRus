@@ -1,3 +1,5 @@
+mod search;
+pub use search::{Field, Form};
 mod working_tree;
 
 use crate::branch_list::{BranchDialog, BranchList};
@@ -187,7 +189,7 @@ pub enum Action {
     FetchBranches(Option<String>),
     Scope,
     Metadata,
-    Parent(usize),
+    Parent(usize, String),
     More,
     Refresh,
     Quit,
@@ -227,10 +229,7 @@ impl Action {
             }
             .into(),
             Self::Metadata => "Read commit metadata".into(),
-            Self::Parent(i) => {
-                let hash = &app.detail.as_ref().unwrap().parents[*i];
-                format!("Compare with parent {} · {}", i + 1, &hash[..10])
-            }
+            Self::Parent(i, hash) => format!("Compare with parent {} · {:.10}", i + 1, hash),
             Self::More => "Load more of this patch".into(),
             Self::Refresh => "Refresh repository".into(),
             Self::Quit => "Quit GitaRus".into(),
@@ -238,92 +237,22 @@ impl Action {
     }
 }
 
-#[derive(Default)]
-pub struct Form {
-    pub fields: [String; 5],
-    pub changes: bool,
-    pub row: usize,
-    pub cursor: usize, // byte offset at a character boundary
-}
-impl Form {
-    fn query(&self) -> Search {
-        let [term, author, since, until, path] = self.fields.clone();
-        Search {
-            changes: self.changes,
-            term,
-            author,
-            since,
-            until,
-            path,
-        }
-    }
-    fn key(&mut self, key: KeyCode) {
-        match key {
-            KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab => {
-                let forward = matches!(key, KeyCode::Down | KeyCode::Tab);
-                self.row = self
-                    .row
-                    .saturating_add_signed(if forward { 1 } else { -1 })
-                    .min(6);
-                self.cursor = self
-                    .row
-                    .checked_sub(1)
-                    .and_then(|i| self.fields.get(i))
-                    .map_or(0, String::len);
-            }
-            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if self.row == 0 => {
-                self.changes = !self.changes
-            }
-            _ if (1..=5).contains(&self.row) => {
-                let value = &mut self.fields[self.row - 1];
-                edit_text(value, &mut self.cursor, key);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn edit_text(value: &mut String, cursor: &mut usize, key: KeyCode) {
-    let prev = value[..*cursor]
-        .char_indices()
-        .next_back()
-        .map_or(0, |(p, _)| p);
-    let next = *cursor + value[*cursor..].chars().next().map_or(0, char::len_utf8);
-    match key {
-        KeyCode::Left => *cursor = prev,
-        KeyCode::Right => *cursor = next,
-        KeyCode::Home => *cursor = 0,
-        KeyCode::End => *cursor = value.len(),
-        KeyCode::Backspace => {
-            value.replace_range(prev..*cursor, "");
-            *cursor = prev;
-        }
-        KeyCode::Delete => {
-            value.replace_range(*cursor..next, "");
-        }
-        KeyCode::Char(c) if !c.is_control() => {
-            value.insert(*cursor, c);
-            *cursor += c.len_utf8();
-        }
-        _ => {}
-    }
-}
-
 pub enum Popup {
     StageWarning(Vec<File>, String),
+    DiscardDraft { draft: Draft, quit: bool },
     Commit(Draft),
     ChangeError(String),
     Outgoing(usize),
     Actions(Vec<Action>, usize),
     Search(Form),
-    BranchFilter { previous: String, cursor: usize },
+    BranchFilter { previous: String },
     BranchAction(BranchDialog),
 }
 
 pub struct App {
     pub console_open: bool,
     pub console_anchor: Option<u64>,
-    pub console_offset: std::cell::Cell<usize>,
+    pub console_offset: usize,
     pub repo: Repo,
     tx: Sender<Msg>,
     pub view: View,
@@ -374,7 +303,7 @@ impl App {
         let mut app = Self {
             console_open: false,
             console_anchor: None,
-            console_offset: 0.into(),
+            console_offset: 0,
             repo,
             tx,
             graph,
@@ -552,6 +481,7 @@ impl App {
 
     pub fn update(&mut self, msg: Msg) {
         match msg {
+            Msg::Console => self.repo.console.acknowledge(),
             Msg::StageWarning(files, warning) => {
                 self.index_busy = false;
                 self.notice = None;
@@ -716,7 +646,7 @@ impl App {
                     self.branches.notice = Some(message);
                 }
                 if target.is_some() {
-                    self.branches.filter.clear();
+                    self.branches.filter = Default::default();
                 }
                 self.branches.select_after = target;
             }
@@ -832,7 +762,13 @@ impl App {
                 && let Some(d) = &self.detail
                 && d.parents.len() > 1
             {
-                actions.extend((0..d.parents.len()).map(Action::Parent));
+                actions.extend(
+                    d.parents
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .map(|(i, hash)| Action::Parent(i, hash)),
+                );
             }
         }
         if matches!(self.view, View::Changes | View::Files)
@@ -896,8 +832,7 @@ impl App {
             }
             Action::FindBranch => {
                 self.popup = Some(Popup::BranchFilter {
-                    previous: self.branches.filter.clone(),
-                    cursor: self.branches.filter.len(),
+                    previous: self.branches.filter.value.clone(),
                 });
             }
             Action::CreateBranch => {
@@ -931,13 +866,7 @@ impl App {
                 }
             }
             Action::FetchBranches(remote) => self.branch_dialog(BranchOp::Fetch(remote)),
-            Action::Search => {
-                self.popup = Some(Popup::Search(Form {
-                    changes: true,
-                    row: 1,
-                    ..Form::default()
-                }))
-            }
+            Action::Search => self.popup = Some(Popup::Search(Form::new())),
             Action::ClearSearch => {
                 self.results = None;
                 self.show(View::History);
@@ -951,7 +880,10 @@ impl App {
             Action::Metadata => {
                 self.focus = Focus::Preview;
             }
-            Action::Parent(i) => {
+            Action::Parent(i, hash) => {
+                if self.detail.as_ref().and_then(|d| d.parents.get(i)) != Some(&hash) {
+                    return;
+                }
                 self.parent = i;
                 self.focus = Focus::List;
                 self.read_files();
@@ -981,8 +913,8 @@ impl App {
             }
             (Focus::List, View::Files) => self.show(View::History),
             (Focus::List, View::History) if self.results.is_some() => self.act(Action::ClearSearch),
-            (Focus::List, View::Branches) if !self.branches.filter.is_empty() => {
-                self.branches.filter.clear();
+            (Focus::List, View::Branches) if !self.branches.filter.value.is_empty() => {
+                self.branches.filter = Default::default();
                 self.branches.filter_changed();
             }
             (Focus::List, View::Branches) => self.branches.parent(),
@@ -1094,8 +1026,7 @@ impl App {
                     .chars()
                     .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
                     .collect();
-                draft.message.insert_str(draft.cursor, &value);
-                draft.cursor += value.len();
+                draft.message.insert(&value);
             }
             Some(Popup::BranchFilter { .. } | Popup::BranchAction(_) | Popup::Search(_)) => {
                 for c in value.chars().filter(|c| !c.is_control()) {
@@ -1141,7 +1072,17 @@ impl App {
             return;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == Char('c') {
-            self.quit = true;
+            match self.popup.take() {
+                Some(Popup::Commit(draft)) if !draft.message.value.is_empty() => {
+                    self.popup = Some(Popup::DiscardDraft { draft, quit: true });
+                }
+                Some(popup @ Popup::DiscardDraft { .. }) => self.popup = Some(popup),
+                _ => self.quit = true,
+            }
+            return;
+        }
+        if matches!(key.code, Char(_)) && !key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+        {
             return;
         }
         if let Some(popup) = self.popup.take() {
@@ -1151,17 +1092,26 @@ impl App {
                     Esc => {}
                     _ => self.popup = Some(Popup::StageWarning(files, warning)),
                 },
+                Popup::DiscardDraft { draft, quit } => match key.code {
+                    Enter => self.quit = quit,
+                    Esc => self.popup = Some(Popup::Commit(draft)),
+                    _ => self.popup = Some(Popup::DiscardDraft { draft, quit }),
+                },
                 Popup::Commit(mut draft) => match key.code {
+                    Esc if !draft.message.value.is_empty() => {
+                        self.popup = Some(Popup::DiscardDraft { draft, quit: false })
+                    }
                     Esc => {}
-                    Enter if !draft.message.trim().is_empty() => self.pending_change = Some(draft),
+                    Enter if !draft.message.value.trim().is_empty() => {
+                        self.pending_change = Some(draft)
+                    }
                     code => {
                         if code == Enter {
                             draft.error = Some("Enter a commit message".into());
                         } else if code == F(3) {
-                            draft.message.insert(draft.cursor, '\n');
-                            draft.cursor += 1;
+                            draft.message.insert("\n");
                         } else {
-                            edit_text(&mut draft.message, &mut draft.cursor, code);
+                            draft.message.key(code);
                         }
                         self.popup = Some(Popup::Commit(draft));
                     }
@@ -1185,19 +1135,16 @@ impl App {
                         self.popup = Some(Popup::Actions(actions, new));
                     }
                 },
-                Popup::BranchFilter {
-                    previous,
-                    mut cursor,
-                } => match key.code {
+                Popup::BranchFilter { previous } => match key.code {
                     Esc => {
-                        self.branches.filter = previous;
+                        self.branches.filter = previous.into();
                         self.branches.filter_changed();
                     }
                     Enter => {}
                     code => {
-                        edit_text(&mut self.branches.filter, &mut cursor, code);
+                        self.branches.filter.key(code);
                         self.branches.filter_changed();
-                        self.popup = Some(Popup::BranchFilter { previous, cursor });
+                        self.popup = Some(Popup::BranchFilter { previous });
                     }
                 },
                 Popup::BranchAction(mut dialog) => match key.code {
@@ -1218,23 +1165,23 @@ impl App {
                     }
                     code => {
                         if let Some(value) = &mut dialog.input {
-                            edit_text(value, &mut dialog.cursor, code);
+                            value.key(code);
                         }
                         self.popup = Some(Popup::BranchAction(dialog));
                     }
                 },
                 Popup::Search(mut form) => match key.code {
                     Esc => {}
-                    Enter if form.row != 0 => {
-                        self.results = Some(self.new_history(Some(form.query())));
-                        self.show(View::History);
+                    Enter => {
+                        if let Some(query) = form.query(&self.repo) {
+                            self.results = Some(self.new_history(Some(query)));
+                            self.show(View::History);
+                        } else {
+                            self.popup = Some(Popup::Search(form));
+                        }
                     }
                     code => {
-                        if code == Enter {
-                            form.changes = !form.changes;
-                        } else {
-                            form.key(code);
-                        }
+                        form.key(code);
                         self.popup = Some(Popup::Search(form));
                     }
                 },
@@ -1249,14 +1196,14 @@ impl App {
             Char('v') if key.modifiers.is_empty() => {
                 self.console_open = !self.console_open;
                 self.console_anchor = None;
-                self.console_offset.set(0);
+                self.console_offset = 0;
                 self.repo
                     .console
                     .listen(self.console_open.then(|| self.tx.clone()));
             }
             End if self.console_open => {
                 self.console_anchor = None;
-                self.console_offset.set(0);
+                self.console_offset = 0;
             }
             PageUp | PageDown
                 if self.console_open && key.modifiers.contains(KeyModifiers::SHIFT) =>
@@ -1264,12 +1211,10 @@ impl App {
                 if key.code == PageUp {
                     self.console_anchor
                         .get_or_insert_with(|| self.repo.console.end());
-                    self.console_offset
-                        .set(self.console_offset.get().saturating_add(5));
+                    self.console_offset = self.console_offset.saturating_add(5);
                 } else {
-                    self.console_offset
-                        .set(self.console_offset.get().saturating_sub(5));
-                    if self.console_offset.get() == 0 {
+                    self.console_offset = self.console_offset.saturating_sub(5);
+                    if self.console_offset == 0 {
                         self.console_anchor = None;
                     }
                 }

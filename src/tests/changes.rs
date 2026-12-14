@@ -71,6 +71,8 @@ fn mark_stage_switch_unstage_and_commit_only_the_index() {
     key(&mut app, Char('c'));
     app.paste("discard draft");
     key(&mut app, Esc);
+    assert!(matches!(app.popup, Some(Popup::DiscardDraft { .. })));
+    key(&mut app, Enter);
     assert!(app.pending_change.is_none() && app.popup.is_none());
     key(&mut app, Char('c'));
     key(&mut app, Enter);
@@ -230,7 +232,7 @@ fn failed_commit_keeps_the_message_and_staged_files() {
     key(&mut app, Enter);
     apply_change(&mut app);
     assert!(
-        matches!(&app.popup, Some(Popup::Commit(d)) if d.message == "Keep this draft" && d.error.is_some())
+        matches!(&app.popup, Some(Popup::Commit(d)) if d.message.value == "Keep this draft" && d.error.is_some())
     );
     assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "a");
     f.git(&["config", "commit.gpgSign", "false"]);

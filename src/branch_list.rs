@@ -27,7 +27,7 @@ pub struct BranchList {
     pub data: Option<Branches>,
     pub rows: Vec<BranchRow>,
     pub selected: usize,
-    pub filter: String,
+    pub filter: crate::input::TextInput,
     pub error: Option<String>,
     pub notice: Option<String>,
     pub select_after: Option<BranchKey>,
@@ -101,7 +101,7 @@ impl BranchList {
             let bytes = branch.name.as_encoded_bytes();
             for end in std::iter::once(0).chain(slash_positions(bytes)) {
                 let key = (branch.remote.clone(), path(&bytes[..end]).into_os_string());
-                if self.filter.is_empty() {
+                if self.filter.value.is_empty() {
                     self.folders.insert(key, true);
                 } else {
                     self.search_closed.remove(&key);
@@ -127,7 +127,7 @@ impl BranchList {
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
         if let Some(data) = &self.data {
-            let query = self.filter.to_lowercase();
+            let query = self.filter.value.to_lowercase();
             let mut start = 0;
             for remote in std::iter::once(None).chain(data.remotes.iter().map(Some)) {
                 let end =
@@ -159,7 +159,7 @@ impl BranchList {
     ) {
         let folder = |rows: &mut Vec<BranchRow>, prefix: &[u8], depth, count| {
             let key = (remote.cloned(), path(prefix).into_os_string());
-            let expanded = if self.filter.is_empty() {
+            let expanded = if self.filter.value.is_empty() {
                 self.folders.get(&key).copied().unwrap_or(prefix.is_empty())
             } else {
                 !self.search_closed.contains(&key)
@@ -205,7 +205,7 @@ impl BranchList {
             return false;
         };
         let index = self.selected;
-        if self.filter.is_empty() {
+        if self.filter.value.is_empty() {
             self.folders.insert(key.clone(), !expanded);
         } else if *expanded {
             self.search_closed.insert(key.clone());
@@ -246,8 +246,7 @@ fn slash_positions(name: &[u8]) -> impl Iterator<Item = usize> + '_ {
 
 pub struct BranchDialog {
     pub operation: BranchOp,
-    pub input: Option<String>,
-    pub cursor: usize,
+    pub input: Option<crate::input::TextInput>,
     pub error: Option<String>,
     pub preview: Option<Vec<String>>,
 }
@@ -262,18 +261,20 @@ impl BranchDialog {
             BranchOp::Remove(branch) if branch.remote.is_some() => Some(String::new()),
             _ => None,
         };
-        let cursor = input.as_ref().map_or(0, String::len);
+
         Self {
             operation,
-            input,
-            cursor,
+            input: input.map(Into::into),
             error: None,
             preview: None,
         }
     }
 
     pub fn apply_input(&mut self) -> Result<(), &'static str> {
-        match (&mut self.operation, &self.input) {
+        match (
+            &mut self.operation,
+            self.input.as_ref().map(|input| &input.value),
+        ) {
             (BranchOp::Create { name, .. } | BranchOp::Publish { name, .. }, Some(value)) => {
                 name.clone_from(value)
             }

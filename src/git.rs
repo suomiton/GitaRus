@@ -70,6 +70,16 @@ pub enum Side {
     Conflicted,
 }
 
+impl std::fmt::Display for Side {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Staged => "Staged",
+            Self::Unstaged => "Unstaged",
+            Self::Conflicted => "Conflicted",
+        })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct PendingMerge {
     source_heads: String,
@@ -91,6 +101,21 @@ pub struct Status {
 }
 
 impl Status {
+    // parse_status groups the flat cursor list in Side order.
+    pub fn section(&self, side: Side) -> std::ops::Range<usize> {
+        self.files.partition_point(|(s, _)| *s < side)
+            ..self.files.partition_point(|(s, _)| *s <= side)
+    }
+
+    pub fn next_section(&self, side: Side) -> Option<usize> {
+        let end = self.section(side).end;
+        if end < self.files.len() {
+            Some(end)
+        } else {
+            self.files.first().filter(|(s, _)| *s != side).map(|_| 0)
+        }
+    }
+
     pub fn require_clean(&self, operation: &str) -> Result<()> {
         if let Some((_, file)) = self.files.iter().find(|(_, f)| f.status != "?") {
             bail!(

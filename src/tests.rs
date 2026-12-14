@@ -73,7 +73,10 @@ fn key(app: &mut App, code: KeyCode) {
 }
 fn screen(app: &App, width: u16) -> String {
     let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
-    term.draw(|f| ui::draw(f, app)).unwrap();
+    term.draw(|f| {
+        ui::draw(f, app);
+    })
+    .unwrap();
     let buffer = term.backend().buffer();
     buffer
         .content
@@ -107,7 +110,7 @@ fn actions_and_history_search_keep_keys_inside_the_popup() {
     key(&mut app, Char('s'));
     key(&mut app, Tab);
     assert!(
-        matches!(&app.popup, Some(Popup::Search(form)) if form.fields[0] == "s" && form.row == 2)
+        matches!(&app.popup, Some(Popup::Search(form)) if form.input(crate::app::Field::Text).unwrap().value == "s" && form.field == crate::app::Field::Author)
     );
     key(&mut app, Esc);
     assert!(app.view == View::History && app.focus == Focus::List && app.popup.is_none());
@@ -785,3 +788,88 @@ mod console;
 
 mod merge;
 mod rebase;
+
+#[test]
+fn search_validates_dates_and_submits_from_the_mode_row() {
+    use KeyCode::*;
+    let f = Fixture::new();
+    let (mut app, _rx) = f.app();
+    key(&mut app, Tab);
+    key(&mut app, Char('s'));
+    key(&mut app, Tab);
+    key(&mut app, Tab);
+    type_in(&mut app, "2024-02-31");
+    key(&mut app, Enter);
+    assert!(screen(&app, 120).contains("Invalid Since date"));
+    for _ in 0..10 {
+        key(&mut app, Backspace);
+    }
+    type_in(&mut app, "nonsense");
+    key(&mut app, Enter);
+    assert!(screen(&app, 120).contains("Invalid Since date"));
+    for _ in 0..8 {
+        key(&mut app, Backspace);
+    }
+    type_in(&mut app, "2 weeks ago");
+    for _ in 0..3 {
+        key(&mut app, BackTab);
+    }
+    key(&mut app, Enter);
+    assert!(app.popup.is_none());
+    assert_eq!(app.history().search.as_ref().unwrap().since, "2 weeks ago");
+}
+
+#[test]
+fn long_wrapped_errors_show_the_git_diagnostic_at_the_end() {
+    let f = Fixture::new();
+    let (mut app, _rx) = f.app();
+    app.popup = Some(Popup::ChangeError(format!(
+        "{}\nfinal diagnostic",
+        "log ".repeat(1200)
+    )));
+    assert!(screen(&app, 48).contains("final diagnostic"));
+}
+
+#[test]
+fn draft_vertical_navigation_and_quit_confirmation_preserve_unicode_text() {
+    use KeyCode::*;
+    let f = Fixture::new();
+    let (mut app, _rx) = f.app();
+    app.popup = Some(Popup::Commit(Default::default()));
+    app.paste("α🙂ω\nxy");
+    key(&mut app, Up);
+    key(&mut app, Char('!'));
+    key(&mut app, Down);
+    key(&mut app, Char('?'));
+    app.key(KeyEvent::new(Char('c'), KeyModifiers::CONTROL), true);
+    assert!(!app.quit && matches!(app.popup, Some(Popup::DiscardDraft { quit: true, .. })));
+    key(&mut app, Esc);
+    assert!(matches!(&app.popup, Some(Popup::Commit(d)) if d.message.value == "α🙂!ω\nxy?"));
+}
+
+#[test]
+fn remote_deletion_requires_the_full_reviewed_name() {
+    let f = Fixture::new();
+    f.write("file", "base");
+    f.commit_all("Base");
+    let bare = tempdir().unwrap();
+    f.git(&["init", "--bare", "-q", bare.path().to_str().unwrap()]);
+    f.git(&["remote", "add", "origin", bare.path().to_str().unwrap()]);
+    f.git(&["push", "origin", "main"]);
+    let (mut app, rx) = f.app();
+    key(&mut app, KeyCode::BackTab);
+    until(&mut app, &rx, |a| a.branches.data.is_some());
+    key(&mut app, KeyCode::Char('s'));
+    type_in(&mut app, "origin/main");
+    key(&mut app, KeyCode::Enter);
+    choose_action(&mut app, |a| matches!(a, crate::app::Action::DeleteBranch));
+    key(&mut app, KeyCode::Enter);
+    assert!(app.pending_branch.is_none());
+    type_in(&mut app, "main");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.pending_branch.is_none());
+    key(&mut app, KeyCode::Home);
+    type_in(&mut app, "origin/");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.pending_branch.is_some());
+}

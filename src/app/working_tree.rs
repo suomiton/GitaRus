@@ -62,8 +62,7 @@ impl App {
     pub(super) fn has_staged(&self) -> bool {
         self.status
             .as_ref()
-            .and_then(|s| s.files.first())
-            .is_some_and(|(side, _)| *side == Side::Staged)
+            .is_some_and(|s| !s.section(Side::Staged).is_empty())
     }
     pub(super) fn stage_selection(&mut self) {
         if self.marked.is_empty() && self.expand_directory() {
@@ -154,11 +153,7 @@ impl App {
     }
     pub(super) fn switch_section(&mut self) {
         if let (Some((side, _)), Some(status)) = (self.working(), &self.status)
-            && let Some(i) = status
-                .files
-                .iter()
-                .position(|(s, _)| s > side)
-                .or_else(|| status.files.iter().position(|(s, _)| s != side))
+            && let Some(i) = status.next_section(*side)
         {
             self.marked.clear();
             self.index = i;

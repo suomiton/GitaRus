@@ -32,8 +32,7 @@ pub struct Outgoing {
 
 #[derive(Default)]
 pub struct Draft {
-    pub message: String,
-    pub cursor: usize,
+    pub message: crate::input::TextInput,
     pub error: Option<String>,
 }
 
@@ -97,10 +96,13 @@ impl PushTarget {
 
 impl Draft {
     pub fn commit(&self, repo: &Repo) -> Result<String> {
-        ensure!(!self.message.trim().is_empty(), "Enter a commit message");
+        ensure!(
+            !self.message.value.trim().is_empty(),
+            "Enter a commit message"
+        );
         repo.status(&Job::default())?.require_idle()?;
         let mut cmd = repo.cmd(&["commit", "-m"]);
-        cmd.arg(&self.message);
+        cmd.arg(&self.message.value);
         run_write(cmd)?;
         Ok("Committed staged changes".into())
     }

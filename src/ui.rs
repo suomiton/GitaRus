@@ -181,11 +181,16 @@ pub fn draw(f: &mut Frame, app: &App) {
         Some(Popup::Search(_)) => " Tab next field   Enter search   Esc close".to_owned(),
         Some(Popup::BranchFilter { .. }) => " Type to filter   Enter apply   Esc cancel".to_owned(),
         Some(Popup::BranchAction(dialog))
-            if matches!(dialog.operation, BranchOp::Merge(_)) && dialog.merge_preview.is_none() =>
+            if matches!(dialog.operation, BranchOp::Integrate(_)) && dialog.preview.is_none() =>
         {
             " Esc cancel".into()
         }
         Some(Popup::BranchAction(_)) => " Enter confirm   Esc cancel".to_owned(),
+        None if matches!(app.view, View::Branches | View::Changes)
+            && let Some(rebase) = app.status.as_ref().and_then(|s| s.pending_rebase.as_ref()) =>
+        {
+            format!(" {}   F1 rebase actions   Tab views", rebase.progress())
+        }
         None if matches!(app.view, View::Branches | View::Changes)
             && app
                 .status
@@ -438,20 +443,20 @@ fn branch_list(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
-    if let BranchOp::Merge(merge) = &dialog.operation {
-        let outer = centered(area, 82, 13);
+    if let BranchOp::Integrate(op) = &dialog.operation {
+        let outer = centered(area, 82, 15);
         f.render_widget(Clear, outer);
         let inner = content(f, outer, dialog.operation.title(), true);
         let mut lines = vec![
-            Line::from(text(merge.description(), BLUE).bold()),
+            Line::from(text(op.description(), BLUE).bold()),
             Line::default(),
         ];
         if let Some(error) = &dialog.error {
             lines.push(Line::from(text(error, RED)));
-        } else if let Some(preview) = &dialog.merge_preview {
+        } else if let Some(preview) = &dialog.preview {
             lines.extend(preview.iter().cloned().map(Line::from));
         } else {
-            lines.push(Line::from(text("Reading incoming commits…", DIM)));
+            lines.push(Line::from(text("Reading commits…", DIM)));
         }
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         return;

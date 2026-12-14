@@ -4,8 +4,9 @@ mod branches;
 mod changes;
 mod console;
 mod git;
-mod merge;
+mod integration;
 mod process;
+mod rebase;
 mod ui;
 
 use anyhow::{Result, ensure};

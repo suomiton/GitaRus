@@ -776,3 +776,4 @@ mod changes;
 mod console;
 
 mod merge;
+mod rebase;

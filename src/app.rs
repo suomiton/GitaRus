@@ -6,8 +6,9 @@ use crate::changes::{ChangeOp, Draft, Outgoing};
 use crate::git::{
     Commit, Comparison, Detail, File, PREVIEW_BYTES, Patch, Repo, Row, Search, Side, Source, Status,
 };
-use crate::merge::Merge;
+use crate::integration::{Integration, IntegrationKind};
 use crate::process::Job;
+use crate::rebase::{PendingRebase, RebaseAction};
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, ModifierKeyCode};
 use std::collections::BTreeSet;
@@ -19,7 +20,7 @@ type Outcome<T> = Result<T, String>;
 pub enum Msg {
     Console,
     Input(std::io::Result<Event>),
-    MergePreview(u64, Outcome<Vec<String>>),
+    IntegrationPreview(u64, Outcome<Vec<String>>),
     Branches(u64, Outcome<Branches>),
     Index(Outcome<String>, Outcome<Status>),
     Outgoing(u64, Outcome<Outgoing>),
@@ -179,7 +180,8 @@ pub enum Action {
     PublishBranch(String),
     CheckoutBranch,
     DeleteBranch,
-    MergeBranch(Box<Merge>),
+    Integrate(Box<Integration>),
+    RebaseStep(RebaseAction, Box<PendingRebase>),
     ContinueMerge(crate::git::PendingMerge),
     AbortMerge(crate::git::PendingMerge),
     FindBranch,
@@ -211,7 +213,8 @@ impl Action {
             Self::PublishBranch(r) => format!("Create branch on {r}…"),
             Self::CreateBranch => "Create local branch…".into(),
             Self::CheckoutBranch => "Check out branch…".into(),
-            Self::MergeBranch(merge) => format!("{}…", merge.description()),
+            Self::Integrate(op) => format!("{}…", op.description()),
+            Self::RebaseStep(action, _) => format!("{}…", action.title()),
             Self::ContinueMerge(_) => "Continue merge…".into(),
             Self::AbortMerge(_) => "Abort merge…".into(),
             Self::DeleteBranch => "Delete branch…".into(),
@@ -339,7 +342,7 @@ pub struct App {
     solo_shift: Option<ModifierKeyCode>,
     pub branches: BranchList,
     pub pending_branch: Option<BranchDialog>,
-    merge_task: Task,
+    integration_task: Task,
     branches_task: Task,
     pub index: usize,
     pub graph: History,
@@ -387,7 +390,7 @@ impl App {
             pending_change: None,
             solo_shift: None,
             branches: BranchList::default(),
-            merge_task: Task::default(),
+            integration_task: Task::default(),
             branches_task: Task::default(),
             pending_branch: None,
             index: 0,
@@ -542,12 +545,12 @@ impl App {
                     self.outgoing_error = Some(e);
                 }
             },
-            Msg::MergePreview(id, result) if id == self.merge_task.id => {
+            Msg::IntegrationPreview(id, result) if id == self.integration_task.id => {
                 if let Some(Popup::BranchAction(dialog)) = &mut self.popup
-                    && matches!(dialog.operation, BranchOp::Merge(_))
+                    && matches!(dialog.operation, BranchOp::Integrate(_))
                 {
                     match result {
-                        Ok(lines) => dialog.merge_preview = Some(lines),
+                        Ok(lines) => dialog.preview = Some(lines),
                         Err(error) => dialog.error = Some(error),
                     }
                 }
@@ -680,11 +683,24 @@ impl App {
                     BranchOp::Checkout { local, .. } => {
                         format!("Checked out {}", local.to_string_lossy())
                     }
-                    BranchOp::Merge(merge) => format!(
-                        "Merged {} into {}",
-                        merge.source.display(),
-                        merge.destination.display()
-                    ),
+                    BranchOp::Integrate(op) => match op.kind {
+                        IntegrationKind::Merge => format!(
+                            "Merged {} into {}",
+                            op.selected.display(),
+                            op.current.display()
+                        ),
+                        IntegrationKind::Rebase => format!(
+                            "Rebased {} onto {}",
+                            op.current.display(),
+                            op.selected.display()
+                        ),
+                    },
+                    BranchOp::RebaseStep(action, _) => match action {
+                        RebaseAction::Continue => "Continued rebase",
+                        RebaseAction::Skip => "Skipped rebase commit",
+                        RebaseAction::Abort => "Rebase aborted",
+                    }
+                    .into(),
                     BranchOp::ContinueMerge(_) => "Merge completed".into(),
                     BranchOp::AbortMerge(_) => "Merge aborted".into(),
                     BranchOp::Remove(b) => format!("Deleted {}", b.display()),
@@ -702,7 +718,10 @@ impl App {
             Err(e)
                 if matches!(
                     dialog.operation,
-                    BranchOp::Merge(_) | BranchOp::ContinueMerge(_) | BranchOp::AbortMerge(_)
+                    BranchOp::Integrate(_)
+                        | BranchOp::RebaseStep(_, _)
+                        | BranchOp::ContinueMerge(_)
+                        | BranchOp::AbortMerge(_)
                 ) =>
             {
                 self.popup = Some(Popup::ChangeError(format!("{e:#}")));
@@ -716,17 +735,31 @@ impl App {
     }
     pub fn actions(&self) -> Vec<Action> {
         let mut actions = Vec::new();
-        let pending_merge = self
-            .status
-            .as_ref()
-            .and_then(|s| s.pending_merge.as_ref().map(|merge| (s, merge)));
+        let status = self.status.as_ref();
+        let rebase = status.and_then(|s| s.pending_rebase.as_ref());
         if matches!(self.view, View::Branches | View::Changes)
-            && let Some((status, merge)) = pending_merge
+            && let Some(status) = status
         {
-            if !status.files.iter().any(|(s, _)| *s == Side::Conflicted) {
-                actions.push(Action::ContinueMerge(merge.clone()));
+            let resolved = status
+                .files
+                .iter()
+                .all(|(side, _)| *side != Side::Conflicted);
+            if let Some(state) = rebase {
+                let mut add =
+                    |step| actions.push(Action::RebaseStep(step, Box::new(state.clone())));
+                if resolved {
+                    add(RebaseAction::Continue);
+                }
+                if state.commit.is_some() {
+                    add(RebaseAction::Skip);
+                }
+                add(RebaseAction::Abort);
+            } else if let Some(merge) = &status.pending_merge {
+                if resolved {
+                    actions.push(Action::ContinueMerge(merge.clone()));
+                }
+                actions.push(Action::AbortMerge(merge.clone()));
             }
-            actions.push(Action::AbortMerge(merge.clone()));
         }
         if self.view == View::Changes {
             if self.working().is_some() {
@@ -742,13 +775,17 @@ impl App {
             let can_switch = selected.is_some_and(|b| !b.current);
             if can_switch {
                 actions.push(Action::CheckoutBranch);
-                if pending_merge.is_none()
-                    && let (Some(source), Some(destination)) = (selected, self.branches.current())
+                if rebase.is_none()
+                    && status.is_none_or(|s| s.pending_merge.is_none())
+                    && let (Some(selected), Some(current)) = (selected, self.branches.current())
                 {
-                    actions.push(Action::MergeBranch(Box::new(Merge {
-                        source: source.clone(),
-                        destination: destination.clone(),
-                    })));
+                    for kind in [IntegrationKind::Merge, IntegrationKind::Rebase] {
+                        actions.push(Action::Integrate(Box::new(Integration {
+                            kind,
+                            selected: selected.clone(),
+                            current: current.clone(),
+                        })));
+                    }
                 }
             }
             actions.push(Action::CreateBranch);
@@ -843,15 +880,18 @@ impl App {
                     self.branch_dialog(self.branches.checkout(b.clone()));
                 }
             }
-            Action::MergeBranch(merge) => {
-                let preview = merge.clone();
-                self.merge_task.start(
+            Action::Integrate(op) => {
+                let preview = op.clone();
+                self.integration_task.start(
                     &self.repo,
                     &self.tx,
                     move |r, j| preview.preview(&r, j),
-                    Msg::MergePreview,
+                    Msg::IntegrationPreview,
                 );
-                self.branch_dialog(BranchOp::Merge(merge));
+                self.branch_dialog(BranchOp::Integrate(op));
+            }
+            Action::RebaseStep(action, state) => {
+                self.branch_dialog(BranchOp::RebaseStep(action, state))
             }
             Action::ContinueMerge(head) => self.branch_dialog(BranchOp::ContinueMerge(head)),
             Action::AbortMerge(head) => self.branch_dialog(BranchOp::AbortMerge(head)),
@@ -1098,10 +1138,10 @@ impl App {
                     }
                 },
                 Popup::BranchAction(mut dialog) => match key.code {
-                    Esc => self.merge_task.invalidate(),
+                    Esc => self.integration_task.invalidate(),
                     Enter
-                        if matches!(dialog.operation, BranchOp::Merge(_))
-                            && dialog.merge_preview.is_none() =>
+                        if matches!(dialog.operation, BranchOp::Integrate(_))
+                            && dialog.preview.is_none() =>
                     {
                         self.popup = Some(Popup::BranchAction(dialog));
                     }

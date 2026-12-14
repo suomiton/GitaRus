@@ -9,7 +9,7 @@ use std::process::Command;
 #[derive(Clone)]
 pub struct Repo {
     pub root: PathBuf,
-    merge_head_path: PathBuf,
+    pub(crate) git_dir: PathBuf,
     pub console: Console,
 }
 
@@ -80,11 +80,12 @@ pub struct Status {
     pub divergence: Option<String>,
     pub unborn: bool,
     pub pending_merge: Option<PendingMerge>,
+    pub pending_rebase: Option<crate::rebase::PendingRebase>,
     pub files: Vec<(Side, File)>,
 }
 
 fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
-    let mut remote_key = None;
+    let mut local_branch = None;
     let mut records = bytes.split(|&b| b == 0).filter(|r| !r.is_empty());
     let mut result = Status::default();
     let mut oid = String::new();
@@ -94,10 +95,7 @@ fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
         if let Some(name) = record.strip_prefix(b"# branch.head ") {
             result.branch = label(&string(name));
             if name != b"(detached)" {
-                let mut key = OsString::from("branch.");
-                key.push(path(name));
-                key.push(".remote");
-                remote_key = Some(key);
+                local_branch = Some(path(name).into_os_string());
             }
             continue;
         }
@@ -180,7 +178,7 @@ fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
     if result.branch == "(detached)" {
         result.branch = format!("detached {}", oid.chars().take(10).collect::<String>());
     }
-    Ok((result, remote_key))
+    Ok((result, local_branch))
 }
 
 #[derive(Default, Clone, Debug)]
@@ -255,18 +253,18 @@ impl Repo {
         let mut location = GitCommand::new(&console);
         location
             .current_dir(&root)
-            .args(["rev-parse", "--git-path", "MERGE_HEAD"]);
+            .args(["rev-parse", "--absolute-git-dir"]);
         let file = Job::default().bytes(location)?;
-        let merge_head_path = root.join(path(file.strip_suffix(b"\n").unwrap_or(&file)));
+        let git_dir = path(file.strip_suffix(b"\n").unwrap_or(&file));
         Ok(Self {
             root,
             console,
-            merge_head_path,
+            git_dir,
         })
     }
 
     pub fn pending_merge(&self, job: &Job) -> Result<Option<PendingMerge>> {
-        let source_heads = match std::fs::read_to_string(&self.merge_head_path) {
+        let source_heads = match std::fs::read_to_string(self.git_dir.join("MERGE_HEAD")) {
             Ok(heads) => heads,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -302,14 +300,26 @@ impl Repo {
     }
 
     pub fn status(&self, job: &Job) -> Result<Status> {
-        let (mut status, remote_key) = parse_status(&job.bytes(self.cmd(&[
+        let (mut status, mut local_branch) = parse_status(&job.bytes(self.cmd(&[
             "status",
             "--porcelain=v2",
             "--branch",
             "-z",
             "-uall",
         ]))?)?;
-        if let Some(key) = remote_key {
+        status.pending_rebase = self.pending_rebase(job)?;
+        if let Some(branch) = status
+            .pending_rebase
+            .as_ref()
+            .and_then(|r| r.local_branch())
+        {
+            status.branch = format!("{} (rebasing)", label(&branch.to_string_lossy()));
+            local_branch = Some(branch.to_owned());
+        }
+        if let Some(branch) = local_branch {
+            let mut key = OsString::from("branch.");
+            key.push(branch);
+            key.push(".remote");
             let mut cmd = self.cmd(&["config", "--default", "", "--get"]);
             cmd.arg(key);
             let name = job.bytes(cmd)?;

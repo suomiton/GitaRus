@@ -2,7 +2,7 @@ use super::*;
 use crate::app::Action;
 use crate::branch_list::BranchRow;
 use crate::branches::BranchOp;
-use crate::merge::Merge;
+use crate::integration::{Integration, IntegrationKind};
 use KeyCode::*;
 
 fn filter(app: &mut App, query: &str) {
@@ -12,11 +12,14 @@ fn filter(app: &mut App, query: &str) {
 }
 
 fn open_merge(app: &mut App, rx: &Receiver<Msg>) {
-    choose_action(app, |a| matches!(a, Action::MergeBranch(_)));
+    choose_action(
+        app,
+        |a| matches!(a, Action::Integrate(op) if op.kind == IntegrationKind::Merge),
+    );
     until(
         app,
         rx,
-        |a| matches!(&a.popup, Some(Popup::BranchAction(d)) if d.merge_preview.is_some()),
+        |a| matches!(&a.popup, Some(Popup::BranchAction(d)) if d.preview.is_some()),
     );
 }
 
@@ -58,7 +61,7 @@ fn branch_tree_expands_each_segment_and_search_preserves_folders() {
     assert!(folder(&app, None, "topic/ui", false));
     assert!(!app.actions().iter().any(|a| matches!(
         a,
-        Action::MergeBranch(_) | Action::CheckoutBranch | Action::DeleteBranch
+        Action::Integrate(_) | Action::CheckoutBranch | Action::DeleteBranch
     )));
 
     filter(&mut app, "origin/topic/ui/forms");
@@ -106,7 +109,7 @@ fn remote_merge_previews_then_fast_forwards_without_a_local_source_branch() {
     assert!(
         !app.actions()
             .iter()
-            .any(|a| matches!(a, Action::MergeBranch(_)))
+            .any(|a| matches!(a, Action::Integrate(_)))
     );
     filter(&mut app, "upstream/topic/nested");
     open_merge(&mut app, &rx);
@@ -189,14 +192,15 @@ fn merge_rejects_a_changed_destination_and_preserves_a_blocking_edit() {
     f.git(&["switch", "main"]);
     let repo = Repo::discover(f.root()).unwrap();
     let data = repo.branches(&Job::default()).unwrap();
-    let op = BranchOp::Merge(Box::new(Merge {
-        source: data
+    let op = BranchOp::Integrate(Box::new(Integration {
+        kind: IntegrationKind::Merge,
+        selected: data
             .items
             .iter()
             .find(|b| b.name == "feature")
             .unwrap()
             .clone(),
-        destination: data.items.iter().find(|b| b.current).unwrap().clone(),
+        current: data.items.iter().find(|b| b.current).unwrap().clone(),
     }));
     f.git(&["switch", "-qc", "other"]);
     assert!(

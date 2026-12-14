@@ -86,7 +86,7 @@ impl ChangeOp {
                     status.tracking.is_some(),
                     "Set an upstream branch before pulling with rebase."
                 );
-                run_write(repo.cmd(&["pull", "--rebase", "--no-autostash"]))?;
+                repo.run_rebase_step(repo.cmd(&["pull", "--rebase", "--no-autostash"]))?;
                 Ok("Pulled with rebase".into())
             }
         }

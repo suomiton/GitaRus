@@ -16,7 +16,7 @@ Open an existing Git working tree or any of its subdirectories and run:
 gitarus
 ```
 
-The header shows your checked-out branch and its tracking remote on every tab. A branch without a configured remote shows **Remote none**. A detached HEAD shows its commit ID.
+The header shows your checked-out branch and its tracking remote on every tab. A branch without a configured remote shows **Remote none**. During a rebase, the header identifies the branch being rebased. A detached HEAD outside a rebase shows its commit ID.
 
 ## Review a change
 
@@ -50,6 +50,8 @@ Use ↑ and ↓ to select a folder, then press `Enter` to expand or collapse it.
 - To create a branch on a server, choose **Create branch on** with the destination remote in its name. The new remote branch starts at the selected commit. Your working tree stays on its current branch.
 - Select a branch and press `Enter` for its actions. **Check out branch** switches the working tree. For a remote branch, you can choose the local tracking branch name.
 - To merge, check out the destination branch, highlight a local or fetched source branch, then press `Enter` and choose **Merge … into …**. Review the incoming commits and fast-forward status, then press `Enter` to merge or `Esc` to cancel. A remote-tracking source uses its last fetched commit.
+- To rebase, check out the branch whose commits you want to replay, highlight the local or fetched branch to use as its new base, and press `Enter`. For example, choose **Rebase feature/login onto upstream/main**. The preview lists the commits Git expects to replay. Press `Enter` to confirm or `Esc` to cancel. Replayed commits get new IDs.
+- If a rebase pauses, resolve conflicts and stage the files with `Space` in **Changes**. Press `F1` in Changes or Branches and choose **Continue rebase**, **Skip this commit**, or **Abort rebase**. These actions also work after a pull with rebase or after reopening GitaRus.
 - If a merge pauses on conflicts, resolve the files in your editor and stage them with `Space` in **Changes**. Open `F1` in Changes or Branches and choose **Continue merge** to use the prepared merge message, or **Abort merge** to abandon the merge. These actions are also available after reopening the repository.
 - **Delete branch** names the target before you confirm. Local deletion uses Git’s merged-branch check. Remote deletion checks that the server’s branch still points to the commit you reviewed.
 - **Fetch branches** updates the selected remote. From a local branch it fetches all configured fetch targets. You can also reach these actions with `F1`.

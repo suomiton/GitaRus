@@ -1,5 +1,6 @@
 use crate::git::{Repo, label, path};
 use crate::process::{Job, checked, run_write};
+use crate::rebase::{PendingRebase, RebaseAction};
 use anyhow::{Context, Result, ensure};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -158,7 +159,8 @@ pub enum BranchOp {
         branch: Branch,
         local: OsString,
     },
-    Merge(Box<crate::merge::Merge>),
+    Integrate(Box<crate::integration::Integration>),
+    RebaseStep(RebaseAction, Box<PendingRebase>),
     ContinueMerge(crate::git::PendingMerge),
     AbortMerge(crate::git::PendingMerge),
     Remove(Branch),
@@ -172,7 +174,8 @@ impl BranchOp {
             Self::Create { unborn: true, .. } => "Create and check out first branch",
             Self::Create { .. } => "Create local branch",
             Self::Checkout { .. } => "Check out branch",
-            Self::Merge(_) => "Merge branch",
+            Self::Integrate(op) => op.title(),
+            Self::RebaseStep(action, _) => action.title(),
             Self::ContinueMerge(_) => "Continue merge",
             Self::AbortMerge(_) => "Abort merge",
             Self::Remove(b) if b.remote.is_some() => "Delete branch on remote",
@@ -198,7 +201,8 @@ impl BranchOp {
                 format!("Track {} in a local branch", branch.display())
             }
             Self::Checkout { branch, .. } => format!("Switch working tree to {}", branch.display()),
-            Self::Merge(merge) => merge.description(),
+            Self::Integrate(op) => op.description(),
+            Self::RebaseStep(action, state) => action.description(state),
             Self::ContinueMerge(_) => {
                 "Commit the staged merge result using the prepared merge message?".into()
             }
@@ -287,8 +291,12 @@ impl BranchOp {
                 run_write(cmd)?;
                 Ok(Some((None, local.clone())))
             }
-            Self::Merge(merge) => {
-                merge.run(repo)?;
+            Self::RebaseStep(action, state) => {
+                action.run(repo, state)?;
+                Ok(None)
+            }
+            Self::Integrate(op) => {
+                op.run(repo)?;
                 Ok(None)
             }
             Self::ContinueMerge(expected) | Self::AbortMerge(expected) => {

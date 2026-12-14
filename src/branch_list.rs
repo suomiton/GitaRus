@@ -249,7 +249,7 @@ pub struct BranchDialog {
     pub input: Option<String>,
     pub cursor: usize,
     pub error: Option<String>,
-    pub merge_preview: Option<Vec<String>>,
+    pub preview: Option<Vec<String>>,
 }
 
 impl BranchDialog {
@@ -267,7 +267,7 @@ impl BranchDialog {
             input,
             cursor,
             error: None,
-            merge_preview: None,
+            preview: None,
         }
     }
 

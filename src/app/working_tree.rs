@@ -91,7 +91,7 @@ impl App {
         };
         self.status_task.invalidate();
         self.index_busy = true;
-        self.change_notice = Some("Updating the index…".into());
+        self.notice = Some("Updating the index…".into());
         let (repo, tx) = (self.repo.clone(), self.tx.clone());
         thread::spawn(move || {
             let result = repo
@@ -115,7 +115,7 @@ impl App {
     }
     pub fn finish_change(&mut self, op: ChangeOp, result: Result<String>) {
         match result {
-            Ok(message) => self.change_notice = Some(message),
+            Ok(message) => self.notice = Some(message),
             Err(error) => match op {
                 ChangeOp::Commit(mut draft) => {
                     draft.error = Some(format!("{error:#}"));

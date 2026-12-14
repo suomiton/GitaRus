@@ -173,12 +173,15 @@ pub fn draw(f: &mut Frame, app: &App) {
         Some(Popup::BranchFilter { .. }) => " Type to filter   Enter apply   Esc cancel".to_owned(),
         Some(Popup::BranchAction(_)) => " Enter confirm   Esc cancel".to_owned(),
         None if app.view == View::Changes => {
-            let navigation = app.change_notice.as_deref().unwrap_or(hints);
+            let navigation = app.notice.as_deref().unwrap_or(hints);
             format!(
                 " Space stage/unstage   x mark   c commit   p push   s pull --rebase\n Tab views   F1 actions   v console   {navigation}"
             )
         }
-        None => format!(" Tab views   F1 actions   v console{search_hint}   {hints}"),
+        None => app.notice.as_ref().map_or_else(
+            || format!(" Tab views   F1 actions   v console{search_hint}   {hints}"),
+            |message| format!(" {message}"),
+        ),
     };
     f.render_widget(Paragraph::new(footer_text).fg(DIM), footer);
     match &app.popup {

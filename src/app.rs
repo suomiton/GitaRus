@@ -178,7 +178,7 @@ pub enum Action {
     CheckoutBranch,
     DeleteBranch,
     FindBranch,
-    FetchBranches,
+    FetchBranches(Option<String>),
     Scope,
     Metadata,
     Parent(usize),
@@ -208,7 +208,8 @@ impl Action {
             Self::CheckoutBranch => "Check out branch…".into(),
             Self::DeleteBranch => "Delete branch…".into(),
             Self::FindBranch => "Search branches…".into(),
-            Self::FetchBranches => "Fetch branches…".into(),
+            Self::FetchBranches(_) if app.view.is_history() => "Fetch all remotes…".into(),
+            Self::FetchBranches(_) => "Fetch branches…".into(),
             Self::ClearSearch => "Return to graph".into(),
             Self::Scope => if app.all {
                 "Show current HEAD"
@@ -325,7 +326,7 @@ pub struct App {
     outgoing_task: Task,
     outgoing_limit: usize,
     pub outgoing_error: Option<String>,
-    pub change_notice: Option<String>,
+    pub notice: Option<String>,
     pub pending_change: Option<ChangeOp>,
     solo_shift: Option<ModifierKeyCode>,
     pub branches: BranchList,
@@ -373,7 +374,7 @@ impl App {
             outgoing_task: Task::default(),
             outgoing_limit: 64,
             outgoing_error: None,
-            change_notice: None,
+            notice: None,
             pending_change: None,
             solo_shift: None,
             branches: BranchList::default(),
@@ -515,10 +516,10 @@ impl App {
                 match result {
                     Ok(message) => {
                         self.marked.clear();
-                        self.change_notice = Some(message);
+                        self.notice = Some(message);
                     }
                     Err(error) => {
-                        self.change_notice = None;
+                        self.notice = None;
                         self.popup = Some(Popup::ChangeError(error));
                     }
                 }
@@ -606,7 +607,7 @@ impl App {
     fn show(&mut self, view: View) {
         if self.view == View::Changes && view != View::Changes {
             self.marked.clear();
-            self.change_notice = None;
+            self.notice = None;
         }
         self.files_task.invalidate();
         self.patch_task.invalidate();
@@ -649,7 +650,7 @@ impl App {
     pub fn finish_branch(&mut self, mut dialog: BranchDialog, result: Result<Option<BranchKey>>) {
         match result {
             Ok(target) => {
-                self.branches.notice = Some(match &dialog.operation {
+                let message = match &dialog.operation {
                     BranchOp::Fetch(remote) => format!(
                         "Fetched from {}",
                         remote.as_deref().unwrap_or("all configured remotes")
@@ -660,7 +661,12 @@ impl App {
                         format!("Checked out {}", local.to_string_lossy())
                     }
                     BranchOp::Remove(b) => format!("Deleted {}", b.display()),
-                });
+                };
+                if self.view.is_history() {
+                    self.notice = Some(message);
+                } else {
+                    self.branches.notice = Some(message);
+                }
                 if target.is_some() {
                     self.branches.filter.clear();
                 }
@@ -698,8 +704,8 @@ impl App {
             if let Some(data) = &self.branches.data
                 && !data.remotes.is_empty()
             {
-                actions.push(Action::FetchBranches);
                 let selected_remote = selected.and_then(|b| b.remote.as_ref());
+                actions.push(Action::FetchBranches(selected_remote.cloned()));
                 actions.extend(
                     data.remotes
                         .iter()
@@ -714,7 +720,7 @@ impl App {
             if self.results.is_some() {
                 actions.push(Action::ClearSearch);
             }
-            actions.push(Action::Scope);
+            actions.extend([Action::Scope, Action::FetchBranches(None)]);
             if self.view == View::History && self.history().selected().is_some() {
                 actions.push(Action::Metadata);
             }
@@ -745,7 +751,7 @@ impl App {
                 if self.has_staged() {
                     self.popup = Some(Popup::Commit(Draft::default()));
                 } else {
-                    self.change_notice = Some("Stage files before committing".into());
+                    self.notice = Some("Stage files before committing".into());
                 }
             }
             Action::Push => {
@@ -787,9 +793,7 @@ impl App {
                     self.branch_dialog(BranchOp::Remove(b.clone()));
                 }
             }
-            Action::FetchBranches => self.branch_dialog(BranchOp::Fetch(
-                self.branches.branch().and_then(|b| b.remote.clone()),
-            )),
+            Action::FetchBranches(remote) => self.branch_dialog(BranchOp::Fetch(remote)),
             Action::Search => {
                 self.popup = Some(Popup::Search(Form {
                     changes: true,
@@ -1050,7 +1054,7 @@ impl App {
             }
             return;
         }
-        self.change_notice = None;
+        self.notice = None;
         match key.code {
             Char('v') if key.modifiers.is_empty() => {
                 self.console_open = !self.console_open;

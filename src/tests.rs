@@ -424,14 +424,14 @@ fn conflicting_path_has_one_review_entry() {
     );
 }
 
-fn branch_action(app: &mut App, choose: fn(&crate::app::Action) -> bool) {
+fn choose_action(app: &mut App, choose: fn(&crate::app::Action) -> bool) {
     use KeyCode::*;
     key(app, F(1));
     let index = app
         .actions()
         .iter()
         .position(choose)
-        .expect("missing branch action");
+        .expect("missing menu action");
     for _ in 0..index {
         key(app, Down);
     }
@@ -497,7 +497,7 @@ fn branch_tab_create_checkout_delete_and_header() {
     type_in(&mut app, "MAIN");
     key(&mut app, Enter);
     assert_eq!(app.branches.branch().unwrap().display(), "main");
-    branch_action(&mut app, |a| matches!(a, Action::CheckoutBranch));
+    choose_action(&mut app, |a| matches!(a, Action::CheckoutBranch));
     apply_branch(&mut app);
     until(&mut app, &rx, |a| {
         a.branches
@@ -505,13 +505,13 @@ fn branch_tab_create_checkout_delete_and_header() {
             .is_some_and(|b| b.display() == "main" && b.current)
     });
     key(&mut app, Down);
-    branch_action(&mut app, |a| matches!(a, Action::DeleteBranch));
+    choose_action(&mut app, |a| matches!(a, Action::DeleteBranch));
     key(&mut app, Esc);
     assert!(
         f.git(&["branch", "--list", "topic/ui"])
             .contains("topic/ui")
     );
-    branch_action(&mut app, |a| matches!(a, Action::DeleteBranch));
+    choose_action(&mut app, |a| matches!(a, Action::DeleteBranch));
     apply_branch(&mut app);
     until(&mut app, &rx, |a| {
         a.branches.data.as_ref().is_some_and(|d| d.items.len() == 1)
@@ -519,6 +519,56 @@ fn branch_tab_create_checkout_delete_and_header() {
     key(&mut app, Tab);
     assert!(app.view == View::Changes);
 }
+#[test]
+fn fetching_from_history_updates_all_remotes_and_keeps_the_graph_scope() {
+    use crate::app::Action;
+    use crate::branches::BranchOp;
+    use KeyCode::*;
+
+    let local = Fixture::new();
+    local.write("local", "local");
+    let head = local.commit_all("Local history");
+    let origin = Fixture::new();
+    origin.write("origin", "one");
+    origin.commit_all("First commit on origin");
+    let upstream = Fixture::new();
+    upstream.write("upstream", "one");
+    let upstream_tip = upstream.commit_all("Only on upstream");
+    for (name, remote) in [("origin", &origin), ("upstream", &upstream)] {
+        local.git(&["remote", "add", name, remote.root().to_str().unwrap()]);
+    }
+    local.git(&["fetch", "origin"]);
+    origin.write("origin", "two");
+    let origin_tip = origin.commit_all("New on origin");
+
+    let (mut app, rx) = local.app();
+    key(&mut app, BackTab);
+    until(&mut app, &rx, |a| a.branches.data.is_some());
+    key(&mut app, Down);
+    assert!(matches!(app.branches.branch(), Some(b) if b.remote.as_deref() == Some("origin")));
+    key(&mut app, BackTab);
+    choose_action(&mut app, |a| matches!(a, Action::Scope));
+    choose_action(&mut app, |a| matches!(a, Action::FetchBranches(_)));
+    assert!(
+        matches!(&app.popup, Some(Popup::BranchAction(dialog)) if matches!(dialog.operation, BranchOp::Fetch(None)))
+    );
+    apply_branch(&mut app);
+    until(&mut app, &rx, |a| a.history().done);
+
+    assert!(app.view == View::History && app.all && app.popup.is_none());
+    assert!(screen(&app, 100).contains("Fetched from all configured remotes"));
+    let commits: Vec<_> = app
+        .history()
+        .rows
+        .iter()
+        .filter_map(|row| row.commit.as_ref().map(|c| &c.id))
+        .collect();
+    for tip in [&origin_tip, &upstream_tip] {
+        assert!(commits.contains(&tip));
+    }
+    assert_eq!(local.git(&["rev-parse", "HEAD"]), head);
+}
+
 #[test]
 fn branches_grouped_by_remote_checkout_tracking_and_leased_delete() {
     use crate::branches::BranchOp;
@@ -692,7 +742,7 @@ fn create_remote_branch_from_selection_without_overwriting_an_existing_tip() {
     let (mut app, rx) = f.app();
     key(&mut app, KeyCode::BackTab);
     until(&mut app, &rx, |a| a.branches.data.is_some());
-    branch_action(
+    choose_action(
         &mut app,
         |a| matches!(a,Action::PublishBranch(r) if r=="upstream"),
     );

@@ -30,7 +30,7 @@ Once you have staged changes, press `c` to write a commit message. `F3` inserts 
 
 Press `s` in Changes to pull from the configured upstream with rebase. Commit or stash tracked changes first. Unrelated untracked files can stay in place. If an incoming change would overwrite one, Git stops and identifies the path.
 
-**History** shows the branch and merge graph. Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. **Show all branches** includes other local and remote refs.
+**History** shows the branch and merge graph. Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. Choose **F1 → Fetch all remotes** to update remote-tracking branches and refresh the graph in its current scope. **Show all branches** includes local branches and fetched remote branches, including ones you’ve never checked out.
 
 **Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
 

@@ -35,6 +35,7 @@ Use the rounded panels, focused borders, restrained colors, and compact labels o
 | F1 | Open or close the Actions popup for the current view. |
 | v | Toggle a bordered, full-width Console output panel beneath the current view. It records repository-changing Git commands and their output. Shift + Page Up / Down scrolls its transcript and End resumes live output. |
 | s | Pull with rebase in Changes, search History, or filter Branches by local or remote-qualified name. |
+| e in Changes | Open the highlighted file’s working copy in the system editor, then refresh the status and patch. |
 | Space / x in Changes | Stage or unstage the highlighted file or all marked files in its section. Use x to toggle marks. |
 | Shift / F4 in Changes | Move to the next populated file section. F4 works when the terminal cannot report a standalone modifier. |
 | c / p in Changes | Open the commit dialog / push the current branch to its displayed destination. |

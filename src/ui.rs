@@ -173,6 +173,11 @@ pub fn draw(f: &mut Frame, app: &App) {
     } else {
         "   s search"
     };
+    let edit_hint = if app.view == View::Changes {
+        "   e edit file"
+    } else {
+        ""
+    };
     let footer_text = match &app.popup {
         Some(Popup::Commit(_)) => " Enter commit   F3 newline   Esc cancel".to_owned(),
         Some(Popup::ChangeError(_)) => " Enter / Esc close".to_owned(),
@@ -189,7 +194,10 @@ pub fn draw(f: &mut Frame, app: &App) {
         None if matches!(app.view, View::Branches | View::Changes)
             && let Some(rebase) = app.status.as_ref().and_then(|s| s.pending_rebase.as_ref()) =>
         {
-            format!(" {}   F1 rebase actions   Tab views", rebase.progress())
+            format!(
+                " {}   F1 rebase actions   Tab views{edit_hint}",
+                rebase.progress()
+            )
         }
         None if matches!(app.view, View::Branches | View::Changes)
             && app
@@ -197,12 +205,12 @@ pub fn draw(f: &mut Frame, app: &App) {
                 .as_ref()
                 .is_some_and(|s| s.pending_merge.is_some()) =>
         {
-            " Merge in progress   F1 merge actions   Tab views".into()
+            format!(" Merge in progress   F1 merge actions   Tab views{edit_hint}")
         }
         None if app.view == View::Changes => {
             let navigation = app.notice.as_deref().unwrap_or(hints);
             format!(
-                " Space stage/unstage   x mark   c commit   p push   s pull --rebase\n Tab views   F1 actions   v console   {navigation}"
+                " Space stage/unstage   x mark   e edit   c commit   p push   s pull --rebase\n Tab views   F1 actions   v console   {navigation}"
             )
         }
         None => app.notice.as_ref().map_or_else(
@@ -232,7 +240,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Some(Popup::ChangeError(error)) => {
             let outer = centered(body, 80, 14);
             f.render_widget(Clear, outer);
-            let inner = content(f, outer, "Git could not complete the operation", true);
+            let inner = content(f, outer, "Could not complete the operation", true);
             note(f, inner, error, RED);
         }
         Some(Popup::Outgoing(index)) => {

@@ -3,6 +3,7 @@ mod branch_list;
 mod branches;
 mod changes;
 mod console;
+mod editor;
 mod git;
 mod integration;
 mod process;
@@ -18,7 +19,9 @@ use std::sync::mpsc;
 use std::thread;
 
 fn input_mode(enabled: bool) -> io::Result<()> {
-    use event::{DisableBracketedPaste, EnableBracketedPaste};
+    use event::{
+        DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
+    };
     #[cfg(unix)]
     {
         use event::{
@@ -40,9 +43,9 @@ fn input_mode(enabled: bool) -> io::Result<()> {
         }
     }
     let paste = if enabled {
-        crossterm::execute!(io::stdout(), EnableBracketedPaste)
+        crossterm::execute!(io::stdout(), EnableFocusChange, EnableBracketedPaste)
     } else {
-        crossterm::execute!(io::stdout(), DisableBracketedPaste)
+        crossterm::execute!(io::stdout(), DisableFocusChange, DisableBracketedPaste)
     };
     match paste {
         Err(err) if err.kind() == io::ErrorKind::Unsupported => Ok(()),
@@ -82,7 +85,7 @@ fn run() -> Result<()> {
     if let Some(arg) = std::env::args_os().nth(1) {
         if arg == "--help" || arg == "-h" {
             println!(
-                "GitaRus · Git terminal client\n\nUsage: gitarus\n\nRun inside a Git working tree. Tab switches views, F1 opens actions, and v toggles Console output. In Changes, Space stages or unstages, c commits, p pushes, and s pulls with rebase."
+                "GitaRus · Git terminal client\n\nUsage: gitarus\n\nRun inside a Git working tree. Tab switches views, F1 opens actions, and v toggles Console output. In Changes, e opens the selected file in your editor, Space stages or unstages, c commits, p pushes, and s pulls with rebase."
             );
             return Ok(());
         }
@@ -122,16 +125,25 @@ fn run() -> Result<()> {
                         match event? {
                             Event::Key(key) => app.key(key, split),
                             Event::Paste(value) => app.paste(&value),
+                            Event::FocusGained
+                                if app.view == app::View::Changes && app.popup.is_none() =>
+                            {
+                                app.read_status()
+                            }
                             _ => {}
                         }
-                        if app.pending_branch.is_some() || app.pending_change.is_some() {
-                            // Redraw after dismissing the form, before lending Git the tty.
+                        if app.pending_branch.is_some()
+                            || app.pending_change.is_some()
+                            || app.pending_editor.is_some()
+                        {
+                            // Stop reading keys until the foreground command releases the terminal.
                             let frame = terminal.draw(|f| ui::draw(f, &app))?;
                             let [_, _, _, panel, footer] = ui::regions(frame.area, &app);
                             let mut repo = app.repo.clone();
                             terminal.show_cursor()?;
                             input_mode(false)?;
-                            let region = if app.console_open
+                            let region = if app.pending_editor.is_none()
+                                && app.console_open
                                 && panel.height >= 3
                                 && PromptRegion::available(footer)
                             {
@@ -145,7 +157,12 @@ fn run() -> Result<()> {
                                 repo.console.output = WriteOutput::Terminal;
                                 None
                             };
-                            if let Some(dialog) = app.pending_branch.take() {
+                            if let Some(path) = app.pending_editor.take() {
+                                if let Err(error) = editor::open(&repo, &path) {
+                                    app.popup = Some(app::Popup::ChangeError(format!("{error:#}")));
+                                }
+                                app.read_status();
+                            } else if let Some(dialog) = app.pending_branch.take() {
                                 let outcome = dialog.operation.run(&repo);
                                 app.finish_branch(dialog, outcome);
                             } else if let Some(op) = app.pending_change.take() {

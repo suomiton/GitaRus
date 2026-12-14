@@ -251,3 +251,46 @@ fn unstaging_a_rename_preserves_the_working_copy_and_other_staged_paths() {
         "contents"
     );
 }
+
+#[test]
+fn edit_targets_the_highlighted_working_copy_from_the_list_and_preview() {
+    use crate::app::Action;
+    let f = Fixture::new();
+    f.write("first", "base");
+    f.write("second", "base");
+    f.commit_all("Base");
+    f.git(&["mv", "first", "renamed file"]);
+    f.write("second", "unstaged");
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.status.is_some());
+    key(&mut app, Char('e'));
+    assert_eq!(
+        app.pending_editor.take().unwrap(),
+        Path::new("renamed file")
+    );
+    key(&mut app, Char('x'));
+    key(&mut app, Down);
+    key(&mut app, Enter);
+    assert!(app.focus == Focus::Preview);
+    choose_action(&mut app, |a| matches!(a, Action::EditFile));
+    assert_eq!(app.pending_editor.take().unwrap(), Path::new("second"));
+    key(&mut app, Tab);
+    key(&mut app, Char('e'));
+    assert!(app.pending_editor.is_none());
+    assert!(!app.actions().iter().any(|a| matches!(a, Action::EditFile)));
+}
+
+#[test]
+fn editing_a_missing_working_copy_reports_its_path_and_keeps_it_deleted() {
+    let f = Fixture::new();
+    f.write("removed", "base");
+    f.commit_all("Base");
+    fs::remove_file(f.root().join("removed")).unwrap();
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.status.is_some());
+    key(&mut app, Char('e'));
+    let path = app.pending_editor.take().unwrap();
+    let error = crate::editor::open(&app.repo, &path).unwrap_err();
+    assert!(error.to_string().contains("working copy of removed"));
+    assert!(!f.root().join(path).exists());
+}

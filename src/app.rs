@@ -167,6 +167,7 @@ pub enum Focus {
 
 #[derive(Clone)]
 pub enum Action {
+    EditFile,
     Index,
     Mark,
     Section,
@@ -196,6 +197,7 @@ pub enum Action {
 impl Action {
     pub fn title(&self, app: &App) -> String {
         match self {
+            Self::EditFile => "Open file in editor  ·  e".into(),
             Self::Index => {
                 if app.working().is_some_and(|(s, _)| *s == Side::Staged) {
                     "Unstage files  ·  Space".into()
@@ -339,6 +341,7 @@ pub struct App {
     pub outgoing_error: Option<String>,
     pub notice: Option<String>,
     pub pending_change: Option<ChangeOp>,
+    pub pending_editor: Option<PathBuf>,
     solo_shift: Option<ModifierKeyCode>,
     pub branches: BranchList,
     pub pending_branch: Option<BranchDialog>,
@@ -388,6 +391,7 @@ impl App {
             outgoing_error: None,
             notice: None,
             pending_change: None,
+            pending_editor: None,
             solo_shift: None,
             branches: BranchList::default(),
             integration_task: Task::default(),
@@ -431,7 +435,7 @@ impl App {
     pub fn current_file(&self) -> Option<&File> {
         self.files.as_ref()?.get(self.file_index)
     }
-    fn read_status(&mut self) {
+    pub fn read_status(&mut self) {
         self.status_error = None;
         self.status_task
             .start(&self.repo, &self.tx, |r, j| r.status(j), Msg::Status);
@@ -763,7 +767,12 @@ impl App {
         }
         if self.view == View::Changes {
             if self.working().is_some() {
-                actions.extend([Action::Index, Action::Mark, Action::Section]);
+                actions.extend([
+                    Action::Index,
+                    Action::Mark,
+                    Action::Section,
+                    Action::EditFile,
+                ]);
             }
             if self.has_staged() {
                 actions.push(Action::Commit);
@@ -836,6 +845,13 @@ impl App {
     }
     fn act(&mut self, action: Action) {
         match action {
+            Action::EditFile => {
+                if let Some((_, file)) = self.working() {
+                    self.pending_editor = Some(file.path.clone());
+                } else {
+                    self.notice = Some("Select a file to edit".into());
+                }
+            }
             Action::Index => self.stage_selection(),
             Action::Mark => self.toggle_mark(),
             Action::Section => self.switch_section(),
@@ -1205,6 +1221,9 @@ impl App {
                 }
             }
             Char(' ') if self.view == View::Changes => self.act(Action::Index),
+            Char('e') if self.view == View::Changes && key.modifiers.is_empty() => {
+                self.act(Action::EditFile)
+            }
             Char('x') if self.view == View::Changes => self.act(Action::Mark),
             F(4) if self.view == View::Changes => self.act(Action::Section),
             Char('c') if self.view == View::Changes => self.act(Action::Commit),

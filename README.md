@@ -22,6 +22,10 @@ The header shows your checked-out branch and its tracking remote on every tab. A
 
 **Changes** opens with staged and unstaged files listed separately. Select either entry for a partially staged file to see the corresponding patch. Untracked text files show their contents as additions. Conflicted files have their own section.
 
+Press `e` on a file to open its working copy in your editor. This also works from the patch preview and through **F1 → Open file in editor**. Editing a staged file leaves the staged snapshot intact. Close the terminal editor or switch back from a graphical editor to review your changes.
+
+GitaRus checks `VISUAL`, `EDITOR`, and `GIT_EDITOR` in that order, then your global and system Git `core.editor`. Omarchy’s editor launcher follows your chosen editor, including Neovim. On Windows, the fallback is the registered text-file editor. To use VS Code and have GitaRus wait until you close the file, set your editor command to `code --wait`.
+
 Press `Space` to stage the highlighted file or unstage it from the Staged section. To work with several files, mark them with `x` and press `Space` once. Marks apply to the current section. Tap `Shift` to jump to the next section with files. `F4` does the same in terminals that don’t report Shift on its own.
 
 Once you have staged changes, press `c` to write a commit message. `F3` inserts a newline for a longer message. You can also paste a multiline message. Press `Enter` to commit or `Esc` to cancel. If Git rejects the commit, you can edit the draft and retry.
@@ -66,6 +70,7 @@ Use ↑ and ↓ to select a folder, then press `Enter` to expand or collapse it.
 | Tab / Shift + Tab | Cycle through Changes, History, and Branches |
 | F1 | Open or close the Actions popup |
 | v | Show or hide Console output |
+| e in Changes | Open the highlighted working-tree file in your editor |
 | Space / x in Changes | Stage or unstage files / mark or unmark a file |
 | Shift / F4 in Changes | Jump to the next file section |
 | c / p in Changes | Commit staged changes / push the current branch |

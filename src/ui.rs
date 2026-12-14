@@ -1,5 +1,6 @@
 use crate::app::{App, Focus, Form, Popup, View};
 use crate::branch_list::{BranchDialog, BranchRow};
+use crate::changes::Draft;
 use crate::git::{File, Side, label};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
@@ -52,7 +53,11 @@ pub fn draw(f: &mut Frame, app: &App) {
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Fill(1),
-        Constraint::Length(1),
+        Constraint::Length(if app.view == View::Changes && app.popup.is_none() {
+            2
+        } else {
+            1
+        }),
     ])
     .areas(area);
     let name = app
@@ -127,7 +132,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         (Focus::List, View::History) => "Enter files   ↑↓ commits",
         (Focus::List, View::Files) => "Enter patch   ↑↓ files   Esc history",
         (Focus::List, View::Branches) => "n create   Enter actions",
-        (Focus::List, View::Changes) => "Enter patch   ↑↓ files",
+        (Focus::List, View::Changes) => "Enter patch   Shift/F4 section",
     };
     let search_hint = if app.view == View::Changes {
         ""
@@ -135,10 +140,19 @@ pub fn draw(f: &mut Frame, app: &App) {
         "   s search"
     };
     let footer_text = match &app.popup {
+        Some(Popup::Commit(_)) => " Enter commit   F3 newline   Esc cancel".to_owned(),
+        Some(Popup::ChangeError(_)) => " Enter / Esc close".to_owned(),
+        Some(Popup::Outgoing(_)) => " ↑↓ scroll   PgUp/PgDn page   Esc close".to_owned(),
         Some(Popup::Actions(..)) => " ↑↓ select   Enter apply   F1 / Esc close".to_owned(),
         Some(Popup::Search(_)) => " Tab next field   Enter search   Esc close".to_owned(),
         Some(Popup::BranchFilter { .. }) => " Type to filter   Enter apply   Esc cancel".to_owned(),
         Some(Popup::BranchAction(_)) => " Enter confirm   Esc cancel".to_owned(),
+        None if app.view == View::Changes => {
+            let navigation = app.change_notice.as_deref().unwrap_or(hints);
+            format!(
+                " Space stage/unstage   x mark   c commit   p push   s pull --rebase\n Tab views   F1 actions   {navigation}"
+            )
+        }
         None => format!(" Tab views   F1 actions{search_hint}   {hints}"),
     };
     f.render_widget(Paragraph::new(footer_text).fg(DIM), footer);
@@ -158,6 +172,18 @@ pub fn draw(f: &mut Frame, app: &App) {
             draw_rows(f, inner, actions.len(), *i, true, |n| {
                 Line::from(actions[n].title(app))
             });
+        }
+        Some(Popup::Commit(draft)) => commit_dialog(f, body, app, draft),
+        Some(Popup::ChangeError(error)) => {
+            let outer = centered(body, 80, 14);
+            f.render_widget(Clear, outer);
+            let inner = content(f, outer, "Git could not complete the operation", true);
+            note(f, inner, error, RED);
+        }
+        Some(Popup::Outgoing(index)) => {
+            let outer = centered(body, 88, body.height.saturating_sub(2));
+            f.render_widget(Clear, outer);
+            outgoing(f, outer, app, Some(*index));
         }
         Some(Popup::Search(form)) => search(f, body, form),
         Some(Popup::BranchAction(dialog)) => branch_dialog(f, body, dialog),
@@ -258,6 +284,94 @@ fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
         note(f, error, msg, RED);
     }
 }
+fn commit_dialog(f: &mut Frame, area: Rect, app: &App, draft: &Draft) {
+    let outer = centered(area, 76, if draft.error.is_some() { 17 } else { 12 });
+    f.render_widget(Clear, outer);
+    let inner = content(f, outer, "Commit staged changes", true);
+    let [summary, message, error] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Fill(1),
+        Constraint::Length(if draft.error.is_some() { 5 } else { 0 }),
+    ])
+    .areas(inner);
+    if let Some(status) = &app.status {
+        let staged = status.files.partition_point(|(s, _)| *s == Side::Staged);
+        let mut names = status
+            .files
+            .iter()
+            .take(staged.min(4))
+            .map(|(_, f)| f.name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if staged > 4 {
+            names.push_str(", …");
+        }
+        note(f, summary, &format!("Staged ({staged})  {names}"), TEAL);
+    }
+    let field = content(f, message, "Commit message", true);
+    let (left, right) = draft.message.split_at(draft.cursor);
+    let row = left.bytes().filter(|b| *b == b'\n').count();
+    let col = Line::from(left.rsplit('\n').next().unwrap_or("")).width();
+    let scroll = |pos: usize, size: u16| {
+        pos.saturating_sub(size.saturating_sub(1) as usize)
+            .min(u16::MAX as usize) as u16
+    };
+    f.render_widget(
+        Paragraph::new(format!("{left}▏{right}"))
+            .fg(FG)
+            .scroll((scroll(row, field.height), scroll(col, field.width))),
+        field,
+    );
+    if let Some(msg) = &draft.error {
+        note(f, error, msg, RED);
+    }
+}
+
+fn outgoing(f: &mut Frame, area: Rect, app: &App, selected: Option<usize>) {
+    let data = app.outgoing.as_ref();
+    let target = data.and_then(|o| o.target.as_ref()).map(|t| t.display());
+    let title = target.map_or_else(|| "Unpushed".into(), |t| format!("Unpushed → {t}"));
+    let inner = content(f, area, &title, selected.is_some());
+    if let Some(error) = &app.outgoing_error {
+        return note(f, inner, error, RED);
+    }
+    let Some(data) = data else {
+        return note(f, inner, "Reading commits…", DIM);
+    };
+    let [info, rows] = Layout::vertical([
+        Constraint::Length(u16::from(data.note.is_some())),
+        Constraint::Fill(1),
+    ])
+    .areas(inner);
+    if let Some(msg) = &data.note {
+        note(f, info, msg, DIM);
+    }
+    if data.commits.is_empty() {
+        if data.note.is_none() {
+            note(f, rows, "No unpushed commits", TEAL);
+        }
+    } else if let Some(i) = selected {
+        draw_rows(f, rows, data.commits.len(), i, true, |n| {
+            Line::from(data.commits[n].clone())
+        });
+    } else {
+        let more = data.commits.len() > rows.height as usize || data.more;
+        let visible = rows
+            .height
+            .saturating_sub(u16::from(more && rows.height > 1)) as usize;
+        let mut lines: Vec<_> = data
+            .commits
+            .iter()
+            .take(visible)
+            .map(|c| Line::from(text(c, FG)))
+            .collect();
+        if more && rows.height > 1 {
+            lines.push(Line::from(text("…  F1 to view all", DIM)));
+        }
+        f.render_widget(Paragraph::new(lines), rows);
+    }
+}
+
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let (w, h) = (width.min(area.width), height.min(area.height));
     Rect::new(
@@ -318,7 +432,21 @@ fn listing(f: &mut Frame, area: Rect, app: &App) {
     match app.view {
         View::Branches => branch_list(f, area, app),
         View::Changes => {
-            let inner = content(f, area, "Changes", focused);
+            let count = app.outgoing.as_ref().map_or(1, |o| {
+                (o.commits.len() + usize::from(o.note.is_some())).clamp(1, 4)
+            });
+            let [commits, files] = Layout::vertical([
+                Constraint::Length((count as u16 + 2).min(area.height / 2)),
+                Constraint::Fill(1),
+            ])
+            .areas(area);
+            outgoing(f, commits, app, None);
+            let title = if app.marked.is_empty() {
+                "Changes".into()
+            } else {
+                format!("Changes · {} marked", app.marked.len())
+            };
+            let inner = content(f, files, &title, focused);
             if let Some(e) = &app.status_error {
                 return note(f, inner, e, RED);
             }
@@ -362,7 +490,18 @@ fn listing(f: &mut Frame, area: Rect, app: &App) {
                     {
                         return Line::from(text(title, *color).bold());
                     }
-                    file_line(&status.files[row - prior].1)
+                    let (side, file) = &status.files[row - prior];
+                    let marked = app.working().is_some_and(|(active, _)| active == side)
+                        && app.marked.contains(&file.path);
+                    let mut line = file_line(file);
+                    line.spans.insert(
+                        0,
+                        text(
+                            if marked { "[x] " } else { "[ ] " },
+                            if marked { TEAL } else { DIM },
+                        ),
+                    );
+                    line
                 },
             );
         }

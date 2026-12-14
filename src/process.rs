@@ -1,7 +1,7 @@
 //! A read job owns at most one Git child. Replacing the job interrupts that child,
 //! including a history search which has yet to produce its first result.
 use anyhow::{Context, Result, bail};
-use std::io::{BufReader, Read};
+use std::io::{self, BufReader, IsTerminal, Read, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -80,10 +80,65 @@ impl Job {
     }
 
     pub fn bytes(&self, command: Command) -> Result<Vec<u8>> {
-        self.read(command, &[0], |mut reader| {
+        self.bytes_with_codes(command, &[0])
+    }
+    pub fn bytes_with_codes(&self, command: Command, allowed_codes: &[i32]) -> Result<Vec<u8>> {
+        self.read(command, allowed_codes, |mut reader| {
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes)?;
             Ok((bytes, false))
         })
     }
+}
+
+pub(crate) fn checked(mut cmd: Command) -> Result<Vec<u8>> {
+    let output = cmd
+        .stdin(Stdio::inherit())
+        .output()
+        .context("Could not run Git")?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr);
+        if error.trim().is_empty() {
+            bail!("Git exited with {}", output.status);
+        }
+        bail!("{}", error.trim());
+    }
+    Ok(output.stdout)
+}
+
+// The caller lends Git the terminal. Forward stderr live for hooks and credentials,
+// and retain the tail of a failure for the dialog after the TUI resumes.
+pub(crate) fn run_write(mut cmd: Command) -> Result<()> {
+    let mut child = cmd
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Could not start Git")?;
+    let mut errors = child.stderr.take().unwrap();
+    let mut buffer = [0; 4096];
+    let mut tail = Vec::new();
+    let terminal = io::stderr().is_terminal();
+    loop {
+        let n = errors.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        if terminal {
+            let _ = io::stderr().write_all(&buffer[..n]);
+        }
+        tail.extend_from_slice(&buffer[..n]);
+        if tail.len() > 16384 {
+            tail.drain(..tail.len() - 16384);
+        }
+    }
+    let status = child.wait()?;
+    if !status.success() {
+        let msg = String::from_utf8_lossy(&tail);
+        if msg.trim().is_empty() {
+            bail!("Git exited with {status}");
+        }
+        bail!("{}", msg.trim());
+    }
+    Ok(())
 }

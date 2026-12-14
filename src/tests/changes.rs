@@ -1,0 +1,253 @@
+use super::*;
+use crate::changes::ChangeOp;
+use KeyCode::*;
+use crossterm::event::{KeyEventKind, ModifierKeyCode};
+
+fn space(app: &mut App, rx: &Receiver<Msg>) {
+    key(app, Char(' '));
+    assert!(app.index_busy);
+    until(app, rx, |a| !a.index_busy);
+    assert!(!matches!(app.popup, Some(Popup::ChangeError(_))));
+}
+
+fn apply_change(app: &mut App) {
+    let op = app.pending_change.take().unwrap();
+    let result = op.run(&app.repo);
+    app.finish_change(op, result);
+}
+
+fn shift(app: &mut App, kind: KeyEventKind) {
+    app.key(
+        KeyEvent::new_with_kind(
+            Modifier(ModifierKeyCode::LeftShift),
+            KeyModifiers::SHIFT,
+            kind,
+        ),
+        true,
+    );
+}
+
+#[test]
+fn mark_stage_switch_unstage_and_commit_only_the_index() {
+    let f = Fixture::new();
+    for file in ["a", "b", "c[*]"] {
+        f.write(file, "first\n");
+    }
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.status.is_some());
+    key(&mut app, Char('c'));
+    assert!(app.popup.is_none());
+    key(&mut app, Char('x'));
+    key(&mut app, Down);
+    key(&mut app, Down);
+    key(&mut app, Char('x'));
+    key(&mut app, Up); // The unmarked cursor must not be added to the batch.
+    assert!(screen(&app, 120).contains("2 marked"));
+    space(&mut app, &rx);
+    assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "a\nc[*]");
+    assert!(app.marked.is_empty());
+    assert_eq!(app.working().unwrap().1.path, Path::new("b"));
+    shift(&mut app, KeyEventKind::Press);
+    shift(&mut app, KeyEventKind::Release);
+    assert_eq!(app.working().unwrap().0, Side::Staged);
+    key(&mut app, Char('x'));
+    key(&mut app, Down);
+    key(&mut app, Char('x'));
+    space(&mut app, &rx);
+    assert_eq!(f.git(&["ls-files"]), "");
+    assert_eq!(
+        fs::read_to_string(f.root().join("c[*]")).unwrap(),
+        "first\n"
+    );
+    space(&mut app, &rx);
+    let name = f.git(&["ls-files"]);
+    f.write(&name, "later\n");
+    key(&mut app, F(4));
+    let before = app.index;
+    shift(&mut app, KeyEventKind::Press);
+    key(&mut app, Char('X'));
+    shift(&mut app, KeyEventKind::Release);
+    assert_eq!(app.index, before);
+    key(&mut app, Char('c'));
+    app.paste("discard draft");
+    key(&mut app, Esc);
+    assert!(app.pending_change.is_none() && app.popup.is_none());
+    key(&mut app, Char('c'));
+    key(&mut app, Enter);
+    assert!(matches!(&app.popup, Some(Popup::Commit(d)) if d.error.is_some()));
+    app.paste("Stage a file\r\n\r\nWith a body");
+    key(&mut app, Enter);
+    apply_change(&mut app);
+    assert_eq!(
+        f.git(&["show", "-s", "--format=%B"]),
+        "Stage a file\n\nWith a body"
+    );
+    assert_eq!(f.git(&["show", &format!("HEAD:{name}")]), "first");
+    assert_eq!(fs::read_to_string(f.root().join(name)).unwrap(), "later\n");
+    until(&mut app, &rx, |a| {
+        a.outgoing.as_ref().is_some_and(|o| o.commits.len() == 1)
+    });
+    assert!(screen(&app, 120).contains("Stage a file"));
+}
+
+fn remote(f: &Fixture, root: &Path, name: &str) {
+    let path = root.join(name);
+    f.git(&["init", "--bare", "-q", path.to_str().unwrap()]);
+    f.git(&["remote", "add", name, path.to_str().unwrap()]);
+}
+
+#[test]
+fn first_push_then_pull_with_rebase_preserves_untracked_and_blocks_dirty_files() {
+    let f = Fixture::new();
+    f.write("base", "base");
+    f.commit_all("Base");
+    let storage = tempdir().unwrap();
+    remote(&f, storage.path(), "origin");
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| {
+        a.outgoing.as_ref().is_some_and(|o| o.commits.len() == 1)
+    });
+    key(&mut app, Char('p'));
+    apply_change(&mut app);
+    assert_eq!(f.git(&["rev-parse", "--abbrev-ref", "@{u}"]), "origin/main");
+    until(&mut app, &rx, |a| {
+        a.outgoing.as_ref().is_some_and(|o| o.commits.is_empty())
+    });
+    assert!(screen(&app, 120).contains("No unpushed commits"));
+
+    let peer = Fixture::new();
+    peer.git(&[
+        "remote",
+        "add",
+        "origin",
+        storage.path().join("origin").to_str().unwrap(),
+    ]);
+    peer.git(&["pull", "origin", "main"]);
+    peer.write("incoming", "from peer");
+    let remote_tip = peer.commit_all("Incoming");
+    peer.git(&["push", "origin", "main"]);
+
+    f.git(&["config", "rebase.autoStash", "true"]);
+    f.write("base", "dirty");
+    key(&mut app, Char('s'));
+    apply_change(&mut app);
+    assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("base")));
+    assert!(!f.root().join("incoming").exists());
+    key(&mut app, Esc);
+    f.git(&["add", "base"]);
+    key(&mut app, Char('s'));
+    apply_change(&mut app);
+    assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("base")));
+    key(&mut app, Esc);
+    f.write("base", "base");
+    f.git(&["add", "base"]);
+    f.write("incoming", "local collision");
+    key(&mut app, Char('s'));
+    apply_change(&mut app);
+    assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("incoming")));
+    assert_eq!(
+        fs::read_to_string(f.root().join("incoming")).unwrap(),
+        "local collision"
+    );
+    key(&mut app, Esc);
+    fs::rename(f.root().join("incoming"), f.root().join("unrelated")).unwrap();
+    f.write("local", "local");
+    f.git(&["add", "local"]);
+    f.git(&["commit", "-qm", "Local"]);
+    key(&mut app, Char('p'));
+    apply_change(&mut app);
+    assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("rejected")));
+    key(&mut app, Esc);
+    key(&mut app, Char('s'));
+    apply_change(&mut app);
+    assert!(app.popup.is_none());
+    assert_eq!(f.git(&["rev-parse", "HEAD^"]), remote_tip);
+    assert_eq!(f.git(&["show", "-s", "--format=%s"]), "Local");
+    assert_eq!(
+        fs::read_to_string(f.root().join("unrelated")).unwrap(),
+        "local collision"
+    );
+}
+
+#[test]
+fn outgoing_and_push_follow_the_fork_refspec_independently_of_pull() {
+    let f = Fixture::new();
+    f.write("base", "1");
+    let base = f.commit_all("Shared base");
+    let storage = tempdir().unwrap();
+    remote(&f, storage.path(), "upstream");
+    remote(&f, storage.path(), "fork");
+    f.git(&["push", "fork", "main:published"]);
+    f.write("base", "2");
+    let tip = f.commit_all("Ready for the fork");
+    f.git(&["push", "-u", "upstream", "main:trunk"]);
+    f.git(&["config", "branch.main.pushRemote", "fork"]);
+    f.git(&[
+        "config",
+        "remote.fork.push",
+        "refs/heads/main:refs/heads/published",
+    ]);
+    let repo = Repo::discover(f.root()).unwrap();
+    let data = repo.outgoing(&Job::default(), 10).unwrap();
+    assert_eq!(data.commits.len(), 1);
+    assert!(data.commits[0].ends_with("Ready for the fork"));
+    assert_eq!(f.git(&["rev-parse", "fork/published"]), base);
+    let target = data.target.unwrap();
+    assert_eq!(target.display(), "fork/published");
+    ChangeOp::Push(Some(target)).run(&repo).unwrap();
+    assert_eq!(f.git(&["rev-parse", "fork/published"]), tip);
+    assert_eq!(
+        f.git(&["rev-parse", "--abbrev-ref", "@{u}"]),
+        "upstream/trunk"
+    );
+    assert!(
+        repo.outgoing(&Job::default(), 10)
+            .unwrap()
+            .commits
+            .is_empty()
+    );
+}
+
+#[test]
+fn failed_commit_keeps_the_message_and_staged_files() {
+    let f = Fixture::new();
+    f.write("a", "a");
+    f.git(&["add", "a"]);
+    f.git(&["config", "commit.gpgSign", "true"]);
+    f.git(&["config", "gpg.program", "missing-signing-program-for-test"]);
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.status.is_some());
+    key(&mut app, Char('c'));
+    app.paste("Keep this draft");
+    key(&mut app, Enter);
+    apply_change(&mut app);
+    assert!(
+        matches!(&app.popup, Some(Popup::Commit(d)) if d.message == "Keep this draft" && d.error.is_some())
+    );
+    assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "a");
+    f.git(&["config", "commit.gpgSign", "false"]);
+    key(&mut app, Enter);
+    apply_change(&mut app);
+    assert_eq!(f.git(&["show", "-s", "--format=%s"]), "Keep this draft");
+}
+
+#[test]
+fn unstaging_a_rename_preserves_the_working_copy_and_other_staged_paths() {
+    let f = Fixture::new();
+    f.write("old name", "contents");
+    f.commit_all("Base");
+    f.git(&["mv", "old name", "new [name]"]);
+    f.write("also staged", "independent");
+    f.git(&["add", "also staged"]);
+    let repo = Repo::discover(f.root()).unwrap();
+    let status = repo.status(&Job::default()).unwrap();
+    let (side, rename) = status.files.iter().find(|(_, f)| f.status == 'R').unwrap();
+    repo.change_index(*side, std::slice::from_ref(rename))
+        .unwrap();
+    assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "also staged");
+    assert!(!f.root().join("old name").exists());
+    assert_eq!(
+        fs::read_to_string(f.root().join("new [name]")).unwrap(),
+        "contents"
+    );
+}

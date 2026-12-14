@@ -1,0 +1,269 @@
+use crate::git::{File, Repo, Side, label, path};
+use crate::process::{Job, checked, run_write};
+use anyhow::{Context, Result, ensure};
+use std::ffi::OsString;
+use std::io::Write;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushTarget {
+    local: OsString,
+    remote: String,
+    destination: OsString,
+    set_upstream: bool,
+}
+
+impl PushTarget {
+    pub fn display(&self) -> String {
+        let destination = self.destination.to_string_lossy();
+        format!(
+            "{}/{}",
+            self.remote,
+            label(destination.trim_start_matches("refs/heads/"))
+        )
+    }
+}
+
+#[derive(Default)]
+pub struct Outgoing {
+    pub target: Option<PushTarget>,
+    pub commits: Vec<String>,
+    pub more: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Draft {
+    pub message: String,
+    pub cursor: usize,
+    pub error: Option<String>,
+}
+
+pub enum ChangeOp {
+    Commit(Draft),
+    Push(Option<PushTarget>),
+    Pull,
+}
+
+impl ChangeOp {
+    pub fn run(&self, repo: &Repo) -> Result<String> {
+        match self {
+            Self::Commit(draft) => {
+                ensure!(!draft.message.trim().is_empty(), "Enter a commit message");
+                let mut cmd = repo.cmd(&["commit", "-m"]);
+                cmd.arg(&draft.message);
+                run_write(cmd)?;
+                Ok("Committed staged changes".into())
+            }
+            Self::Push(reviewed) => {
+                let current = repo.outgoing(&Job::default(), 0)?;
+                let target = current
+                    .target
+                    .context(current.note.unwrap_or_else(|| "No push destination".into()))?;
+                ensure!(
+                    reviewed.as_ref().is_none_or(|expected| expected == &target),
+                    "Push destination changed. Review Changes and try again."
+                );
+                let mut cmd = repo.cmd(&["push", "--no-follow-tags"]);
+                if target.set_upstream {
+                    cmd.arg("--set-upstream");
+                }
+                let mut spec = target.local.clone();
+                spec.push(":");
+                spec.push(&target.destination);
+                cmd.arg("--").arg(&target.remote).arg(spec);
+                run_write(cmd)?;
+                Ok(format!("Pushed to {}", target.display()))
+            }
+            Self::Pull => {
+                let status = repo.status(&Job::default())?;
+                if let Some((_, file)) = status.files.iter().find(|(_, f)| f.status != '?') {
+                    anyhow::bail!(
+                        "Commit or stash changes to {} before pulling with rebase.",
+                        file.name()
+                    );
+                }
+                ensure!(
+                    status.tracking.is_some(),
+                    "Set an upstream branch before pulling with rebase."
+                );
+                run_write(repo.cmd(&["pull", "--rebase", "--no-autostash"]))?;
+                Ok("Pulled with rebase".into())
+            }
+        }
+    }
+}
+
+impl Repo {
+    pub fn change_index(&self, side: Side, files: &[File]) -> Result<()> {
+        ensure!(!files.is_empty(), "Select a file first");
+        let mut paths = tempfile::NamedTempFile::new()?;
+        for file in files {
+            if file.status == 'R'
+                && let Some(source) = &file.old
+            {
+                paths.write_all(source.as_os_str().as_encoded_bytes())?;
+                paths.write_all(&[0])?;
+            }
+            paths.write_all(file.path.as_os_str().as_encoded_bytes())?;
+            paths.write_all(&[0])?;
+        }
+        paths.flush()?;
+        let mut input = OsString::from("--pathspec-from-file=");
+        input.push(paths.path());
+        let mut cmd = match side {
+            Side::Staged => self.cmd(&["reset", "-q"]),
+            Side::Unstaged | Side::Conflicted => self.cmd(&["add", "-A"]),
+        };
+        cmd.arg(input).arg("--pathspec-file-nul");
+        checked(cmd)?;
+        Ok(())
+    }
+
+    // Use Git's push and upstream atoms, including any configured push refspec.
+    // Read only local refs here. The push itself performs the server-side check.
+    pub fn outgoing(&self, job: &Job, limit: usize) -> Result<Outgoing> {
+        let mut outgoing = Outgoing::default();
+        let head = job.bytes_with_codes(self.cmd(&["symbolic-ref", "-q", "HEAD"]), &[0, 1])?;
+        let head = head.strip_suffix(b"\n").unwrap_or(&head);
+        if head.is_empty() {
+            outgoing.note = Some("Detached HEAD".into());
+            return Ok(outgoing);
+        }
+        let local = path(head).into_os_string();
+        let mut cmd = self.cmd(&["for-each-ref", "--count=1",
+            "--format=%(refname)%00%(push)%00%(push:remotename)%00%(push:remoteref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)"]);
+        cmd.arg(&local);
+        let info = job.bytes(cmd)?;
+        let record = info.strip_suffix(b"\n").unwrap_or(&info);
+        let fields: Vec<_> = record.split(|&b| b == 0).collect();
+        if fields[0] != head {
+            outgoing.note = Some("No commits yet".into());
+            return Ok(outgoing);
+        }
+        let [
+            _,
+            push_ref,
+            push_remote,
+            push_dest,
+            upstream_ref,
+            upstream_remote,
+            upstream_dest,
+        ] = fields[..]
+        else {
+            anyhow::bail!("Incomplete Git push destination")
+        };
+        let remotes = String::from_utf8(job.bytes(self.cmd(&["remote"]))?)?;
+        let configured = if push_remote.is_empty() {
+            upstream_remote
+        } else {
+            push_remote
+        };
+        let remote = push_remote_name(&remotes, std::str::from_utf8(configured)?);
+        let mut exclude = None;
+        if let Some(remote) = remote {
+            let dest = if !push_dest.is_empty() {
+                push_dest
+            } else if !push_ref.is_empty() && push_ref == upstream_ref && !upstream_dest.is_empty()
+            {
+                upstream_dest
+            } else {
+                head
+            };
+            ensure!(
+                dest.starts_with(b"refs/heads/"),
+                "Push destination is outside refs/heads"
+            );
+            let destination = path(dest).into_os_string();
+            if limit > 0 {
+                exclude =
+                    self.last_push_tip(job, push_ref, remote, &dest[b"refs/heads/".len()..])?;
+            }
+            outgoing.target = Some(PushTarget {
+                local: local.clone(),
+                remote: remote.to_owned(),
+                destination,
+                set_upstream: upstream_remote.is_empty(),
+            });
+        } else {
+            outgoing.note = Some(
+                if remotes.is_empty() {
+                    "No remote configured"
+                } else {
+                    "Configure a push remote"
+                }
+                .into(),
+            );
+        }
+        if limit == 0 {
+            return Ok(outgoing);
+        }
+        outgoing.commits = self.outgoing_commits(job, &local, remote, exclude, limit)?;
+        outgoing.more = outgoing.commits.len() > limit;
+        outgoing.commits.truncate(limit);
+        Ok(outgoing)
+    }
+
+    fn last_push_tip(
+        &self,
+        job: &Job,
+        reference: &[u8],
+        remote: &str,
+        branch: &[u8],
+    ) -> Result<Option<String>> {
+        if reference.is_empty() {
+            // Git can omit the push atom for a first push or a triangular workflow.
+            return Ok(self
+                .branches(job)?
+                .items
+                .into_iter()
+                .find(|b| {
+                    b.remote.as_deref() == Some(remote) && b.name.as_encoded_bytes() == branch
+                })
+                .map(|b| b.oid));
+        }
+        let mut verify = self.cmd(&["rev-parse", "--verify", "--quiet"]);
+        verify.arg(path(reference));
+        let oid = String::from_utf8(job.bytes_with_codes(verify, &[0, 1])?)?;
+        Ok((!oid.is_empty()).then(|| oid.trim().to_owned()))
+    }
+
+    fn outgoing_commits(
+        &self,
+        job: &Job,
+        head: &std::ffi::OsStr,
+        remote: Option<&str>,
+        exclude: Option<String>,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let mut cmd = self.cmd(&[
+            "log",
+            "--no-decorate",
+            "--no-show-signature",
+            "--format=%h %s",
+        ]);
+        cmd.arg(format!("--max-count={}", limit.saturating_add(1)))
+            .arg(head);
+        if let Some(oid) = exclude {
+            cmd.arg(format!("^{oid}"));
+        } else if let Some(remote) = remote {
+            cmd.arg("--not").arg(format!("--remotes={remote}"));
+        } else {
+            cmd.args(["--not", "--remotes"]);
+        }
+        cmd.arg("--");
+        let data = job.bytes(cmd).context("Could not read unpushed commits")?;
+        Ok(String::from_utf8_lossy(&data).lines().map(label).collect())
+    }
+}
+
+fn push_remote_name<'a>(remotes: &'a str, configured: &'a str) -> Option<&'a str> {
+    if !configured.is_empty() {
+        return remotes.lines().find(|name| *name == configured);
+    }
+    if remotes.lines().any(|name| name == "origin") {
+        return Some("origin");
+    }
+    let mut names = remotes.lines();
+    let first = names.next()?;
+    names.next().is_none().then_some(first)
+}

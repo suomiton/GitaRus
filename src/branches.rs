@@ -1,9 +1,8 @@
 use crate::git::{Repo, label, path};
-use crate::process::Job;
-use anyhow::{Context, Result, bail, ensure};
+use crate::process::{Job, checked, run_write};
+use anyhow::{Context, Result, ensure};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, IsTerminal, Read, Write};
-use std::process::{Command, Stdio};
+use std::io::Read;
 
 #[derive(Clone, Debug)]
 pub struct Branch {
@@ -313,57 +312,5 @@ fn valid_name(repo: &Repo, name: &OsStr) -> Result<()> {
     let mut cmd = repo.cmd(&["check-ref-format"]);
     cmd.arg(reference);
     checked(cmd).context("Invalid local branch name")?;
-    Ok(())
-}
-
-fn checked(mut cmd: Command) -> Result<Vec<u8>> {
-    let output = cmd
-        .stdin(Stdio::inherit())
-        .output()
-        .context("Could not run Git")?;
-    if !output.status.success() {
-        let error = String::from_utf8_lossy(&output.stderr);
-        if error.trim().is_empty() {
-            bail!("Git exited with {}", output.status);
-        }
-        bail!("{}", error.trim());
-    }
-    Ok(output.stdout)
-}
-
-// The caller lends Git the terminal. Forward stderr live for hooks and credentials,
-// and retain the tail of a failure for the dialog after the TUI resumes.
-fn run_write(mut cmd: Command) -> Result<()> {
-    let mut child = cmd
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Could not start Git")?;
-    let mut errors = child.stderr.take().unwrap();
-    let mut buffer = [0; 4096];
-    let mut tail = Vec::new();
-    let terminal = io::stderr().is_terminal();
-    loop {
-        let n = errors.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        if terminal {
-            let _ = io::stderr().write_all(&buffer[..n]);
-        }
-        tail.extend_from_slice(&buffer[..n]);
-        if tail.len() > 16384 {
-            tail.drain(..tail.len() - 16384);
-        }
-    }
-    let status = child.wait()?;
-    if !status.success() {
-        let msg = String::from_utf8_lossy(&tail);
-        if msg.trim().is_empty() {
-            bail!("Git exited with {status}");
-        }
-        bail!("{}", msg.trim());
-    }
     Ok(())
 }

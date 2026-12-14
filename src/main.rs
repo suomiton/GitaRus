@@ -1,22 +1,56 @@
 mod app;
 mod branch_list;
 mod branches;
+mod changes;
 mod git;
 mod process;
 mod ui;
 
 use anyhow::{Result, ensure};
 use app::{App, Msg};
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, Event};
 use std::io::{self, IsTerminal};
 use std::sync::mpsc;
 use std::thread;
+
+fn input_mode(enabled: bool) -> io::Result<()> {
+    use event::{DisableBracketedPaste, EnableBracketedPaste};
+    #[cfg(unix)]
+    {
+        use event::{
+            KeyboardEnhancementFlags as Flags, PopKeyboardEnhancementFlags,
+            PushKeyboardEnhancementFlags,
+        };
+        if enabled {
+            crossterm::execute!(
+                io::stdout(),
+                PushKeyboardEnhancementFlags(
+                    Flags::DISAMBIGUATE_ESCAPE_CODES
+                        | Flags::REPORT_EVENT_TYPES
+                        | Flags::REPORT_ALTERNATE_KEYS
+                        | Flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+                )
+            )?;
+        } else {
+            crossterm::execute!(io::stdout(), PopKeyboardEnhancementFlags)?;
+        }
+    }
+    let paste = if enabled {
+        crossterm::execute!(io::stdout(), EnableBracketedPaste)
+    } else {
+        crossterm::execute!(io::stdout(), DisableBracketedPaste)
+    };
+    match paste {
+        Err(err) if err.kind() == io::ErrorKind::Unsupported => Ok(()),
+        result => result,
+    }
+}
 
 fn run() -> Result<()> {
     if let Some(arg) = std::env::args_os().nth(1) {
         if arg == "--help" || arg == "-h" {
             println!(
-                "GitaRus · Git working tree and history browser\n\nUsage: gitarus\n\nRun inside a Git working tree. Tab switches views, F1 opens actions, and s searches History or Branches."
+                "GitaRus · Git terminal client\n\nUsage: gitarus\n\nRun inside a Git working tree. Tab switches views, F1 opens actions. In Changes, Space stages or unstages, c commits, p pushes, and s pulls with rebase."
             );
             return Ok(());
         }
@@ -32,6 +66,7 @@ fn run() -> Result<()> {
     );
     let mut terminal = ratatui::try_init()?;
     let result = (|| -> Result<()> {
+        input_mode(true)?;
         let (tx, rx) = mpsc::channel();
         let mut app = App::new(repo, tx.clone());
         let (read_next, permits) = mpsc::channel::<()>();
@@ -52,17 +87,23 @@ fn run() -> Result<()> {
             for msg in std::iter::once(first).chain(rx.try_iter()).take(128) {
                 match msg {
                     Msg::Input(event) => {
-                        if let Event::Key(key) = event?
-                            && key.kind != KeyEventKind::Release
-                        {
-                            app.key(key, split);
+                        match event? {
+                            Event::Key(key) => app.key(key, split),
+                            Event::Paste(value) => app.paste(&value),
+                            _ => {}
                         }
-                        if let Some(dialog) = app.pending_branch.take() {
-                            // Git and its credential helpers or checkout hooks may need the tty.
-                            // The input worker waits for its next permit throughout the handoff.
+                        if app.pending_branch.is_some() || app.pending_change.is_some() {
+                            // The input worker waits for its permit while Git owns the tty.
                             terminal.show_cursor()?;
+                            input_mode(false)?;
                             ratatui::try_restore()?;
-                            let outcome = dialog.operation.run(&app.repo);
+                            if let Some(dialog) = app.pending_branch.take() {
+                                let outcome = dialog.operation.run(&app.repo);
+                                app.finish_branch(dialog, outcome);
+                            } else if let Some(op) = app.pending_change.take() {
+                                let outcome = op.run(&app.repo);
+                                app.finish_change(op, outcome);
+                            }
                             crossterm::terminal::enable_raw_mode()?;
                             crossterm::execute!(
                                 io::stdout(),
@@ -72,11 +113,15 @@ fn run() -> Result<()> {
                             terminal = ratatui::Terminal::new(
                                 ratatui::backend::CrosstermBackend::new(io::stdout()),
                             )?;
-                            app.finish_branch(dialog, outcome);
+                            input_mode(true)?;
                         }
-                        if !app.quit {
+                        if !app.quit && !app.index_busy {
                             read_next.send(())?;
                         }
+                    }
+                    done @ Msg::Index(..) => {
+                        app.update(done);
+                        read_next.send(())?;
                     }
                     msg => app.update(msg),
                 }
@@ -87,7 +132,9 @@ fn run() -> Result<()> {
         }
         Ok(())
     })();
+    let modes = input_mode(false);
     ratatui::try_restore()?;
+    modes?;
     result
 }
 

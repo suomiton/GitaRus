@@ -33,10 +33,13 @@ Use the rounded panels, focused borders, restrained colors, and compact labels o
 | ← | Focus the list when it is visible beside the preview. At the left edge, keep the current selection. |
 | Enter / Esc | Activate the selected item or return. In a text field, arrows edit or navigate the text and Esc returns to browsing. |
 | F1 | Open or close the Actions popup for the current view. |
-| s | Open history search or filter the Branches tab by local or remote-qualified branch name. |
+| s | Pull with rebase in Changes, search History, or filter Branches by local or remote-qualified name. |
+| Space / x in Changes | Stage or unstage the highlighted file or all marked files in its section. Use x to toggle marks. |
+| Shift / F4 in Changes | Move to the next populated file section. F4 works when the terminal cannot report a standalone modifier. |
+| c / p in Changes | Open the commit dialog / push the current branch to its displayed destination. |
 | n in Branches | Create a local branch from the selected starting point. |
 
-Moving the highlight updates the preview. A repository-changing action runs when the user activates its named menu item or applies its form. The footer shows controls for the focused pane.
+Moving the highlight updates the preview. Repository actions have context-specific shortcuts and appear in F1. The footer shows controls for the focused pane.
 
 ## Changes and commits
 
@@ -48,7 +51,9 @@ Moving the highlight updates the preview. A repository-changing action runs when
 
 A partially staged file appears in both lists. Each row opens its own patch. Show old and new paths for renames and an explicit file-change summary for binary files. Preserve the selected path across refreshes when it still exists.
 
-From Changes, the user can **Stage file**, **Unstage file**, and **Commit staged changes**. Unstaging preserves the working copy. The commit form shows the staged file list, lets the user inspect each patch, and accepts a subject and optional body. A failed hook or signing step keeps the draft available and shows Git’s error.
+Space updates the index for the highlighted file, or for the files marked with x in that section. Unstaging preserves the working copy. Review staged patches in Changes and press c to write a message. The commit dialog summarizes the staged files, accepts a subject and optional body, and submits on Enter. Esc discards the draft. A failed hook or signing step keeps the draft available and shows Git’s error.
+
+Display unpushed commits above the files and use the local record of the push destination for the comparison. The p shortcut pushes only the checked-out branch. The s shortcut pulls with rebase from its upstream and disables automatic stashing. Git reports any untracked paths that would be overwritten.
 
 ## History and search
 

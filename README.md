@@ -22,6 +22,14 @@ The header shows your checked-out branch and its tracking remote on every tab. A
 
 **Changes** opens with staged and unstaged files listed separately. Select either entry for a partially staged file to see the corresponding patch. Untracked text files show their contents as additions. Conflicted files have their own section.
 
+Press `Space` to stage the highlighted file or unstage it from the Staged section. To work with several files, mark them with `x` and press `Space` once. Marks apply to the current section. Tap `Shift` to jump to the next section with files. `F4` does the same in terminals that don’t report Shift on its own.
+
+Once you have staged changes, press `c` to write a commit message. `F3` inserts a newline for a longer message. You can also paste a multiline message. Press `Enter` to commit or `Esc` to cancel. If Git rejects the commit, you can edit the draft and retry.
+
+**Unpushed** sits above the file list and shows commit subjects alongside their short hashes. It compares your branch with the local record of its push destination. Open **F1 → View unpushed commits** to scroll the full list. Press `p` to push the current branch to the destination shown. A first push sets upstream tracking when the branch has none.
+
+Press `s` in Changes to pull from the configured upstream with rebase. Commit or stash tracked changes first. Unrelated untracked files can stay in place. If an incoming change would overwrite one, Git stops and identifies the path.
+
 **History** shows the branch and merge graph. Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. **Show all branches** includes other local and remote refs.
 
 **Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
@@ -45,10 +53,13 @@ The **Branches** tab lists local branches first, then fetched branches grouped b
 | Esc | Close a popup or go back one level |
 | Tab / Shift + Tab | Cycle through Changes, History, and Branches |
 | F1 | Open or close the Actions popup |
-| s | Search commits in History or filter the branch list in Branches |
+| Space / x in Changes | Stage or unstage files / mark or unmark a file |
+| Shift / F4 in Changes | Jump to the next file section |
+| c / p in Changes | Commit staged changes / push the current branch |
+| s | Pull with rebase in Changes, search History, or filter Branches |
 | n | Create a local branch from the Branches tab |
 | Page Up / Page Down | Move by several rows |
 | Shift + ← / → | Pan a focused preview horizontally |
 | q | Quit |
 
-The [implementation spec](SPEC.md) covers the planned staging, commit, and integration workflows.
+The [implementation spec](SPEC.md) describes the workflows and remaining integration milestones.

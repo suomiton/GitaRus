@@ -14,7 +14,7 @@ fn run() -> Result<()> {
     if let Some(arg) = std::env::args_os().nth(1) {
         if arg == "--help" || arg == "-h" {
             println!(
-                "GitaRus · Git working tree and history browser\n\nUsage: gitarus\n\nRun inside a Git working tree. Use arrows to navigate and F2 for actions."
+                "GitaRus · Git working tree and history browser\n\nUsage: gitarus\n\nRun inside a Git working tree. Tab switches views, F1 opens actions, and s searches History."
             );
             return Ok(());
         }

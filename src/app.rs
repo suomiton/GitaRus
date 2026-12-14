@@ -516,8 +516,9 @@ impl App {
         }
     }
     pub fn actions(&self) -> Vec<Action> {
-        let mut actions = vec![Action::Search];
+        let mut actions = Vec::new();
         if self.view != View::Changes {
+            actions.push(Action::Search);
             if self.results.is_some() {
                 actions.push(Action::ClearSearch);
             }
@@ -595,11 +596,11 @@ impl App {
     }
     fn open(&mut self) {
         match self.focus {
-            Focus::Bar => match self.bar {
-                0 => self.show(View::Changes),
-                1 => self.show(View::History),
-                _ => self.popup = Some(Popup::Actions(self.actions(), 0)),
-            },
+            Focus::Bar => self.show(if self.bar == 0 {
+                View::Changes
+            } else {
+                View::History
+            }),
             Focus::List if self.view == View::History && self.history().selected().is_some() => {
                 self.show(View::Files);
                 if self
@@ -673,7 +674,7 @@ impl App {
         if let Some(popup) = self.popup.take() {
             match popup {
                 Popup::Actions(actions, i) => match key.code {
-                    Esc | Left | F(2) => {}
+                    Esc | Left | F(1) => {}
                     Right | Enter => self.act(actions[i].clone()),
                     code => {
                         let delta = match code {
@@ -704,12 +705,17 @@ impl App {
             return;
         }
         match key.code {
-            F(2) => self.popup = Some(Popup::Actions(self.actions(), 0)),
-            Char('/') => self.act(Action::Search),
+            Tab | BackTab => self.show(if self.view == View::Changes {
+                View::History
+            } else {
+                View::Changes
+            }),
+            F(1) => self.popup = Some(Popup::Actions(self.actions(), 0)),
+            Char('s' | '/') if self.view != View::Changes => self.act(Action::Search),
             Char('q') => self.quit = true,
             Esc => self.back(),
             Left | Right if self.focus == Focus::Bar => {
-                self.bar = shifted(self.bar, if key.code == Right { 1 } else { -1 }, 3);
+                self.bar = usize::from(key.code == Right);
             }
             Left | Right
                 if self.focus == Focus::Preview && key.modifiers.contains(KeyModifiers::SHIFT) =>

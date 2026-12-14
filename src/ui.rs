@@ -68,7 +68,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     );
     let mut tabs = vec![text(" ", FG)];
     let current = usize::from(app.view != View::Changes);
-    for (i, title) in ["Changes", "History", "Actions"].into_iter().enumerate() {
+    for (i, title) in ["Changes", "History"].into_iter().enumerate() {
         let span = text(format!(" {title} "), if i == current { TEAL } else { DIM });
         tabs.push(if app.focus == Focus::Bar && app.bar == i {
             span.bg(SELECT).fg(BLUE).bold()
@@ -95,19 +95,24 @@ pub fn draw(f: &mut Frame, app: &App) {
         preview(f, detail, app);
     }
     let hints = match (app.focus, app.view) {
-        (Focus::Bar, _) => "←→ view   ↓ open   F2 actions",
-        (Focus::Preview, _) => "↑↓ scroll   Shift+←→ pan   ← back   F2 actions",
-        (Focus::List, View::History) if app.results.is_some() => {
-            "↑↓ results   → files   ← graph   F2 actions"
-        }
-        (Focus::List, View::History) => "↑↓ commits   → files   ← views   / search   F2 actions",
-        (Focus::List, View::Files) if app.detail.as_ref().is_some_and(|d| d.parents.len() > 1) => {
-            "↑↓ files   → patch   ← history   F2 choose parent"
-        }
-        (Focus::List, View::Files) => "↑↓ files   → patch   ← history   F2 actions",
-        _ => "↑↓ files   → patch   ← views   F2 actions",
+        (Focus::Bar, _) => "←→ view   ↓ open",
+        (Focus::Preview, _) => "↑↓ scroll   Shift+←→ pan   ← back",
+        (Focus::List, View::History) if app.results.is_some() => "↑↓ results   → files   ← graph",
+        (Focus::List, View::History) => "↑↓ commits   → files   ← views",
+        (Focus::List, View::Files) => "↑↓ files   → patch   ← history",
+        _ => "↑↓ files   → patch   ← views",
     };
-    f.render_widget(Paragraph::new(format!(" {hints}")).fg(DIM), footer);
+    let search_hint = if app.view == View::Changes {
+        ""
+    } else {
+        "   s search"
+    };
+    let footer_text = match &app.popup {
+        Some(Popup::Actions(..)) => " ↑↓ select   Enter apply   F1 / Esc close".to_owned(),
+        Some(Popup::Search(_)) => " Tab next field   Enter search   Esc close".to_owned(),
+        None => format!(" Tab views   F1 actions{search_hint}   {hints}"),
+    };
+    f.render_widget(Paragraph::new(footer_text).fg(DIM), footer);
     match &app.popup {
         Some(Popup::Actions(actions, i)) => {
             let outer = centered(area, 44, actions.len() as u16 + 2);
@@ -384,7 +389,7 @@ fn preview(f: &mut Frame, area: Rect, app: &App) {
         body,
     );
     if patch.truncated {
-        note(f, foot, "F2 · Load more of this patch", GOLD);
+        note(f, foot, "F1 · Load more of this patch", GOLD);
     }
 }
 fn search(f: &mut Frame, area: Rect, form: &Form) {

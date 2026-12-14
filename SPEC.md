@@ -13,7 +13,7 @@ Draw the interface as soon as the repository is identified. Load status and the 
 Use the rounded panels, focused borders, restrained colors, and compact labels of [appi-dashboard](https://github.com/suomiton/appi-dashboard). Take split panes and a persistent status line from Neovim. Use arrow keys throughout. In a wide terminal, keep the list and its preview visible together. In a narrow terminal, give the focused pane the available width.
 
 ```text
- GitaRus   appi-dashboard · main       [Changes]   History   Branches   Actions
+ GitaRus   appi-dashboard · main       [Changes]   History   Branches
 ╭ Files ─────────────────╮ ╭ Staged · src/config.rs ───────────────────────────╮
 │ Staged                 │ │ @@ -8 +8 @@                                       │
 │ ▸ M  src/config.rs     │ │ -const TIMEOUT_SECS: u64 = 10;                    │
@@ -21,17 +21,19 @@ Use the rounded panels, focused borders, restrained colors, and compact labels o
 │ Unstaged               │ │                                                   │
 │   M  src/config.rs     │ │                                                   │
 ╰────────────────────────╯ ╰───────────────────────────────────────────────────╯
- ↑↓ select   → inspect   ← back   F2 actions
+ Tab views   F1 actions   ↑↓ select   → inspect   ← back
 ```
 
 | Key | Behavior |
 | --- | --- |
+| Tab / Shift + Tab | Open the next or previous top-level view. In the search form, move between fields. |
 | ↑ / ↓ | Select a row or menu item. In a patch, scroll lines. |
 | → | Open the selection, expand a remote, or focus the preview. |
 | ← | Return one level and restore the previous row and scroll position. From a top-level list, return to the view bar. |
-| ← / → on the view bar | Choose Changes, History, Branches, or Actions. ↓ opens the selection. |
+| ← / → on the view bar | Choose a view. ↓ opens the selection. |
 | Enter / Esc | Activate the selected item or return. In a text field, arrows edit or navigate the text and Esc returns to browsing. |
-| F2 | Open the same contextual menu as the visible Actions item. Search, refresh, and quit are also reachable through the menu. |
+| F1 | Open or close the Actions popup for the current view. |
+| s | Open the search form on the History tab. |
 
 Moving the highlight updates the preview. A repository-changing action runs when the user activates its named menu item or applies its form. The footer shows controls for the focused pane.
 

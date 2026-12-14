@@ -1,4 +1,4 @@
-use crate::app::{App, Focus, Msg, View};
+use crate::app::{App, Focus, Msg, Popup, View};
 use crate::git::{Comparison, PREVIEW_BYTES, Repo, Search, Side, Source};
 use crate::process::Job;
 use crate::ui;
@@ -78,6 +78,33 @@ fn screen(app: &App, width: u16) -> String {
         .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[test]
+fn actions_and_history_search_keep_keys_inside_the_popup() {
+    use KeyCode::*;
+    let f = Fixture::new();
+    let (mut app, _rx) = f.app();
+    assert!(!screen(&app, 80).lines().nth(1).unwrap().contains("Actions"));
+    key(&mut app, Char('s'));
+    assert!(app.popup.is_none());
+    key(&mut app, F(1));
+    assert!(matches!(app.popup, Some(Popup::Actions(..))));
+    key(&mut app, Tab);
+    assert!(app.view == View::Changes && matches!(app.popup, Some(Popup::Actions(..))));
+    key(&mut app, F(1));
+    assert!(app.popup.is_none());
+    key(&mut app, Tab);
+    key(&mut app, Char('s'));
+    key(&mut app, Char('s'));
+    key(&mut app, Tab);
+    assert!(
+        matches!(&app.popup, Some(Popup::Search(form)) if form.fields[0] == "s" && form.row == 2)
+    );
+    key(&mut app, Esc);
+    assert!(app.view == View::History && app.focus == Focus::List && app.popup.is_none());
+    key(&mut app, BackTab);
+    assert!(app.view == View::Changes);
 }
 
 #[test]
@@ -217,7 +244,7 @@ fn graph_merge_parents_and_search_return_by_arrow() {
     key(&mut app, Right);
     until(&mut app, &rx, |a| a.patch.is_some());
     assert_eq!(app.current_file().unwrap().path, Path::new("settings"));
-    key(&mut app, F(2));
+    key(&mut app, F(1));
     for _ in 0..app.actions().len() {
         if screen(&app, 120).contains("▸ Compare with parent 2") {
             break;
@@ -231,8 +258,7 @@ fn graph_merge_parents_and_search_return_by_arrow() {
     key(&mut app, Left);
     key(&mut app, Down);
     let before = app.history().selected().unwrap().id.clone();
-    key(&mut app, F(2));
-    key(&mut app, Enter);
+    key(&mut app, Char('s'));
     for c in "timeout = 30".chars() {
         key(&mut app, Char(c));
     }

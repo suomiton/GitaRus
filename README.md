@@ -29,9 +29,10 @@ gitarus
 | ↑ / ↓ | Select a row or scroll the focused preview |
 | → / Enter | Open the selected commit, file, or menu item |
 | ← / Esc | Go back. From a top-level list, focus the view bar |
-| ← / → on the view bar, then ↓ | Open Changes, History, or Actions |
-| F2 | Open contextual actions, including refresh and loading more of a large patch |
-| / | Open history search |
+| Tab / Shift + Tab | Switch between Changes and History |
+| ← / → on the view bar, then ↓ | Open Changes or History |
+| F1 | Open or close the Actions popup |
+| s | Open the search form on the History tab |
 | Page Up / Page Down | Move by several rows |
 | Shift + ← / → | Pan a focused preview horizontally |
 | q | Quit |

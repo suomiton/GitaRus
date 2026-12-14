@@ -9,6 +9,7 @@ mod ui;
 
 use anyhow::{Result, ensure};
 use app::{App, Msg};
+use console::WriteOutput;
 use crossterm::event::{self, Event};
 use std::io::{self, IsTerminal, Write};
 use std::sync::mpsc;
@@ -48,9 +49,9 @@ fn input_mode(enabled: bool) -> io::Result<()> {
 }
 
 // Keep Git's real stdin and controlling terminal available to credential helpers
-// and hooks. With the console open, ordinary terminal output scrolls only here.
-struct ConsoleRegion;
-impl ConsoleRegion {
+// and hooks. Reserve the footer for direct tty prompts and echoed input.
+struct PromptRegion;
+impl PromptRegion {
     fn available(body: ratatui::layout::Rect) -> bool {
         #[cfg(windows)]
         if !crossterm::ansi_support::supports_ansi() {
@@ -61,12 +62,13 @@ impl ConsoleRegion {
     fn enter(body: ratatui::layout::Rect) -> io::Result<Self> {
         let mut tty = io::stdout().lock();
         let bottom = body.bottom();
-        write!(tty, "\x1b[{};{bottom}r\x1b[{bottom};1H\r\n", body.y + 1)?;
+        let top = body.y + 1;
+        write!(tty, "\x1b[{top};{bottom}r\x1b[{top};1H\x1b[J")?;
         tty.flush()?;
         Ok(Self)
     }
 }
-impl Drop for ConsoleRegion {
+impl Drop for PromptRegion {
     fn drop(&mut self) {
         let mut tty = io::stdout().lock();
         let _ = tty.write_all(b"\x1b[r");
@@ -123,17 +125,22 @@ fn run() -> Result<()> {
                         if app.pending_branch.is_some() || app.pending_change.is_some() {
                             // Redraw after dismissing the form, before lending Git the tty.
                             let frame = terminal.draw(|f| ui::draw(f, &app))?;
-                            let body = ui::console_body(ui::regions(frame.area, &app)[3]);
+                            let [_, _, _, panel, footer] = ui::regions(frame.area, &app);
                             let mut repo = app.repo.clone();
-                            repo.console.live_terminal =
-                                app.console_open && ConsoleRegion::available(body);
                             terminal.show_cursor()?;
                             input_mode(false)?;
-                            let region = if repo.console.live_terminal {
+                            let region = if app.console_open
+                                && panel.height >= 3
+                                && PromptRegion::available(footer)
+                            {
                                 crossterm::terminal::disable_raw_mode()?;
-                                Some(ConsoleRegion::enter(body)?)
+                                repo.console.output = WriteOutput::Panel(std::sync::Arc::new(
+                                    std::sync::Mutex::new(ui::LiveConsole::new(panel)),
+                                ));
+                                Some(PromptRegion::enter(footer)?)
                             } else {
                                 ratatui::try_restore()?;
+                                repo.console.output = WriteOutput::Terminal;
                                 None
                             };
                             if let Some(dialog) = app.pending_branch.take() {
@@ -145,7 +152,7 @@ fn run() -> Result<()> {
                             }
                             drop(region);
                             crossterm::terminal::enable_raw_mode()?;
-                            if !repo.console.live_terminal {
+                            if matches!(repo.console.output, WriteOutput::Terminal) {
                                 crossterm::execute!(
                                     io::stdout(),
                                     crossterm::terminal::EnterAlternateScreen

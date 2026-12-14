@@ -1,5 +1,5 @@
 use crate::git::{File, Repo, Side, label, path};
-use crate::process::{Job, checked, run_write};
+use crate::process::{Job, run_write};
 use anyhow::{Context, Result, ensure};
 use std::ffi::OsString;
 use std::io::Write;
@@ -115,8 +115,7 @@ impl Repo {
             Side::Unstaged | Side::Conflicted => self.cmd(&["add", "-A"]),
         };
         cmd.arg(input).arg("--pathspec-file-nul");
-        checked(cmd)?;
-        Ok(())
+        run_write(cmd)
     }
 
     // Use Git's push and upstream atoms, including any configured push refspec.

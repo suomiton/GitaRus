@@ -1,8 +1,8 @@
-//! Per-session transcript. Git readers keep their original bytes; formatting is for display only.
+//! Bounded transcript of repository-changing Git commands and their output.
 use crate::app::Msg;
 use std::collections::VecDeque;
 use std::ffi::OsStr;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc::Sender};
 
@@ -67,10 +67,17 @@ impl State {
 }
 
 #[derive(Clone, Default)]
+pub enum WriteOutput {
+    #[default]
+    Transcript,
+    Terminal,
+    Panel(Arc<Mutex<crate::ui::LiveConsole>>),
+}
+
+#[derive(Clone, Default)]
 pub struct Console {
     state: Arc<Mutex<State>>,
-    // Only the foreground operation borrows the terminal's console region.
-    pub live_terminal: bool,
+    pub output: WriteOutput,
 }
 impl Console {
     pub fn listen(&self, tx: Option<Sender<Msg>>) {
@@ -136,23 +143,20 @@ pub struct Run {
 }
 impl Run {
     pub fn line(&self, kind: Kind, text: &str) {
-        let mut stream = self.stream(kind, true);
-        stream.write(text.as_bytes());
-        stream.write(b"\n");
+        self.stream(kind).write(format!("{text}\n").as_bytes());
     }
-    fn stream(&self, kind: Kind, mirror: bool) -> Stream {
+    fn stream(&self, kind: Kind) -> Stream {
         Stream {
             run: self.clone(),
             kind,
             partial: None,
             last_cr: false,
-            mirror: mirror && self.console.live_terminal,
         }
     }
-    pub fn reader<R: Read>(&self, reader: R, kind: Kind, mirror: bool) -> LoggedReader<R> {
+    pub fn reader<R: Read>(&self, reader: R, kind: Kind) -> LoggedReader<R> {
         LoggedReader {
             reader,
-            stream: self.stream(kind, mirror),
+            stream: self.stream(kind),
         }
     }
 }
@@ -162,27 +166,11 @@ struct Stream {
     kind: Kind,
     partial: Option<u64>,
     last_cr: bool,
-    mirror: bool,
 }
 impl Stream {
     fn write(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
-        }
-        if self.mirror {
-            let text = String::from_utf8_lossy(bytes);
-            let safe: String = text
-                .chars()
-                .map(|c| match c {
-                    '\0' => '\n',
-                    '\n' | '\r' | '\t' => c,
-                    c if c.is_control() => '�',
-                    c => c,
-                })
-                .collect();
-            let mut tty = io::stdout().lock();
-            let _ = tty.write_all(safe.as_bytes());
-            let _ = tty.flush();
         }
         let mut s = self.run.console.state.lock().unwrap();
         for part in bytes.split_inclusive(|b| matches!(b, b'\n' | b'\r' | 0)) {
@@ -212,7 +200,12 @@ impl Stream {
                 self.partial = None;
             }
         }
-        s.wake();
+        if let WriteOutput::Panel(panel) = &self.run.console.output {
+            drop(s);
+            let _ = panel.lock().unwrap().redraw(&self.run.console);
+        } else {
+            s.wake();
+        }
     }
 }
 
@@ -236,8 +229,8 @@ mod tests {
     fn interleaved_streams_preserve_partial_utf8_lines_and_bound_scrollback() {
         let console = Console::default();
         let run = console.start(Command::new("git").args(["show", "two words"]));
-        let mut out = run.stream(Kind::Stdout, false);
-        let mut err = run.stream(Kind::Stderr, false);
+        let mut out = run.stream(Kind::Stdout);
+        let mut err = run.stream(Kind::Stderr);
         out.write(b"caf\xc3");
         err.write(b"progress\r");
         out.write(b"\xa9\0next");

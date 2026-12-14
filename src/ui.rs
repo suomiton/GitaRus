@@ -1,6 +1,7 @@
 use crate::app::{App, Focus, Form, Popup, View};
 use crate::branch_list::{BranchDialog, BranchRow};
 use crate::changes::Draft;
+use crate::console::Console;
 use crate::git::{File, Side, label};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
@@ -56,11 +57,16 @@ pub fn regions(area: Rect, app: &App) -> [Rect; 5] {
         } else {
             0
         }),
-        Constraint::Length(if app.view == View::Changes && app.popup.is_none() {
-            2
-        } else {
-            1
-        }),
+        Constraint::Length(
+            if (app.view == View::Changes && app.popup.is_none())
+                || (app.console_open
+                    && (app.pending_change.is_some() || app.pending_branch.is_some()))
+            {
+                2
+            } else {
+                1
+            },
+        ),
     ])
     .areas(area)
 }
@@ -70,7 +76,14 @@ pub fn draw(f: &mut Frame, app: &App) {
     f.render_widget(Block::default().style(Style::default().bg(BG).fg(FG)), area);
     let [header, bar, body, console, footer] = regions(area, app);
     if app.console_open {
-        draw_console(f, console, app);
+        let offset = draw_console(
+            f.buffer_mut(),
+            console,
+            &app.repo.console,
+            app.console_anchor,
+            app.console_offset.get(),
+        );
+        app.console_offset.set(offset);
     }
     let name = app
         .repo
@@ -204,19 +217,15 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 }
 
-// Keep the panel body full width so interactive Git commands can use the same
-// rows as a native terminal scroll region, including the last column.
-pub fn console_body(area: Rect) -> Rect {
-    let mut body = area;
-    let header = area.height.min(1);
-    body.y += header;
-    body.height -= header;
-    body
-}
-
-fn draw_console(f: &mut Frame, area: Rect, app: &App) {
+fn draw_console(
+    buffer: &mut Buffer,
+    area: Rect,
+    console: &Console,
+    anchor: Option<u64>,
+    offset: usize,
+) -> usize {
     use crate::console::Kind;
-    let block = panel("Console output", false).borders(Borders::TOP);
+    let block = panel("Console output", false);
     let block = if area.width >= 56 {
         block.title_top(
             Line::from(" Shift+PgUp/PgDn scroll · End live ")
@@ -226,17 +235,13 @@ fn draw_console(f: &mut Frame, area: Rect, app: &App) {
     } else {
         block
     };
-    f.render_widget(block, area);
-    let body = console_body(area);
+    let body = block.inner(area);
+    block.render(area, buffer);
     let height = body.height as usize;
     if height == 0 || body.width == 0 {
-        return;
+        return 0;
     }
-    let offset = app.console_offset.get();
-    let rows = app
-        .repo
-        .console
-        .tail(app.console_anchor, height.saturating_add(offset));
+    let rows = console.tail(anchor, height.saturating_add(offset));
     let mut lines = Vec::new();
     let mut total = 0;
     for row in rows.iter().rev() {
@@ -267,7 +272,7 @@ fn draw_console(f: &mut Frame, area: Rect, app: &App) {
         }
     }
     let mut skip = offset.min(total.saturating_sub(height));
-    app.console_offset.set(skip);
+    let offset = skip;
     let mut bottom = body.bottom();
     for (p, count) in lines {
         if count <= skip {
@@ -278,13 +283,39 @@ fn draw_console(f: &mut Frame, area: Rect, app: &App) {
         skip = 0;
         let h = visible.min((bottom - body.y) as usize) as u16;
         bottom -= h;
-        f.render_widget(
-            p.scroll(((visible - h as usize) as u16, 0)),
-            Rect::new(body.x, bottom, body.width, h),
-        );
+        p.scroll(((visible - h as usize) as u16, 0))
+            .render(Rect::new(body.x, bottom, body.width, h), buffer);
         if bottom == body.y {
             break;
         }
+    }
+    offset
+}
+
+// While Git owns stdin, paint transcript updates inside the same block as the
+// normal TUI. Preserve the native cursor so a hook can read and echo a response.
+pub struct LiveConsole(Buffer);
+impl LiveConsole {
+    pub fn new(area: Rect) -> Self {
+        Self(Buffer::empty(area))
+    }
+
+    pub fn redraw(&mut self, console: &Console) -> std::io::Result<()> {
+        use crossterm::cursor::{RestorePosition, SavePosition};
+        use std::io::Write;
+        let area = self.0.area;
+        let mut next = Buffer::empty(area);
+        next.set_style(area, Style::default().bg(BG).fg(FG));
+        draw_console(&mut next, area, console, None, 0);
+        let mut bytes = Vec::new();
+        crossterm::queue!(bytes, SavePosition)?;
+        CrosstermBackend::new(&mut bytes).draw(self.0.diff_iter(&next))?;
+        crossterm::queue!(bytes, RestorePosition)?;
+        let mut tty = std::io::stdout().lock();
+        tty.write_all(&bytes)?;
+        tty.flush()?;
+        self.0 = next;
+        Ok(())
     }
 }
 

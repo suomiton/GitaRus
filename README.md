@@ -36,7 +36,7 @@ Press `s` in Changes to pull from the configured upstream with rebase. Commit or
 
 ## See what Git is doing
 
-Press `v` on any tab to open **Console output** across the bottom of the terminal. It follows commands, standard output, and errors as they arrive. The number beside each line identifies the command that produced it, including background reads such as status and history. Git hooks and credential prompts can still use the terminal.
+Press `v` on any tab to open **Console output** across the bottom of the terminal. The panel shows commands that update the working tree, index, history, or refs, along with their output and errors. This includes staging, committing, switching branches, fetching, pulling, and pushing. Each command and its output share a number. Git hooks and credential prompts can still use the terminal.
 
 Use `Shift + Page Up` or `Shift + Page Down` to scroll through recent output and `End` to follow it live again. Press `v` to hide the panel. The most recent 1,024 transcript rows stay in memory until you quit.
 

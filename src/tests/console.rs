@@ -18,7 +18,18 @@ fn console_toggle_preserves_view_and_keeps_v_as_text_in_forms() {
             .lines()
             .position(|l| l.contains("Console output"))
             .unwrap();
-        assert!(panel > 12 && panel < 22);
+        let lines: Vec<_> = display.lines().collect();
+        assert!(lines[panel].starts_with('╭') && lines[panel].ends_with('╮'));
+        let bottom = (panel + 1..lines.len())
+            .find(|&i| lines[i].starts_with('╰'))
+            .unwrap();
+        assert!(lines[bottom].ends_with('╯'));
+        assert!(bottom > panel + 1);
+        assert!(
+            lines[panel + 1..bottom]
+                .iter()
+                .all(|l| l.starts_with('│') && l.ends_with('│'))
+        );
         assert!(display.contains("Branch main"));
     }
     for _ in 0..3 {
@@ -40,41 +51,69 @@ fn console_toggle_preserves_view_and_keeps_v_as_text_in_forms() {
 }
 
 #[test]
-fn transcript_covers_discovery_reads_index_and_foreground_writes() {
+fn transcript_only_records_repository_writes_including_failures() {
     let f = Fixture::new();
     let repo = Repo::discover(f.root()).unwrap();
     f.write("space file", "change\n");
     let status = repo.status(&Job::default()).unwrap();
+    assert!(checked(repo.cmd(&["rev-parse", "--verify", "absent"])).is_err());
+    assert!(repo.console.tail(None, 100).is_empty());
+
     repo.change_index(status.files[0].0, std::slice::from_ref(&status.files[0].1))
         .unwrap();
-    assert!(checked(repo.cmd(&["rev-parse", "--verify", "absent"])).is_err());
-    run_write(repo.cmd(&["branch", "--show-current"])).unwrap();
+    repo.change_index(Side::Staged, std::slice::from_ref(&status.files[0].1))
+        .unwrap();
+    let base = f.commit_all("Base");
+    let create = crate::branches::BranchOp::Create {
+        name: "feature".into(),
+        base: None,
+        unborn: false,
+    };
+    create.run(&repo).unwrap();
+    run_write(repo.cmd(&["switch", "feature"])).unwrap();
+    let storage = tempdir().unwrap();
+    let bare = storage.path().join("remote.git");
+    let bare = bare.to_str().unwrap();
+    f.git(&["init", "--bare", "-q", bare]);
+    f.git(&["remote", "add", "origin", bare]);
+    crate::changes::ChangeOp::Push(None).run(&repo).unwrap();
+    crate::branches::BranchOp::Fetch(Some("origin".into()))
+        .run(&repo)
+        .unwrap();
+    crate::changes::ChangeOp::Pull.run(&repo).unwrap();
+    assert!(run_write(repo.cmd(&["branch", "-d", "missing"])).is_err());
+
+    let end = repo.console.end();
+    repo.branches(&Job::default()).unwrap();
+    repo.detail(&Job::default(), &base).unwrap();
+    repo.outgoing(&Job::default(), 5).unwrap();
+    checked(repo.cmd(&["branch", "--show-current"])).unwrap();
+    assert_eq!(repo.console.end(), end);
+
     let rows = repo.console.tail(None, 100);
-    let commands: Vec<_> = rows
-        .iter()
-        .filter(|r| r.kind == Kind::Command)
-        .map(|r| r.text())
-        .collect();
-    for cmd in [
-        "rev-parse --show-toplevel",
-        "status --porcelain",
+    let commands: Vec<_> = rows.iter().filter(|r| r.kind == Kind::Command).collect();
+    let expected = [
         "add -A",
-        "branch --show-current",
-    ] {
-        assert!(commands.iter().any(|s| s.contains(cmd)), "{cmd}");
+        "reset -q",
+        "branch --no-track",
+        "switch feature",
+        "push --no-follow-tags",
+        "fetch -- origin",
+        "pull --rebase --no-autostash",
+        "branch -d missing",
+    ];
+    assert_eq!(commands.len(), expected.len());
+    for (row, op) in commands.iter().zip(expected) {
+        assert!(row.text().contains(op), "{op}");
     }
-    let id = rows
-        .iter()
-        .find(|r| r.text().contains("rev-parse --verify absent"))
-        .unwrap()
-        .command;
+    let failure = commands.last().unwrap().command;
     assert!(
         rows.iter()
-            .any(|r| r.command == id && r.kind == Kind::Stderr && !r.text().is_empty())
+            .any(|r| r.command == failure && r.kind == Kind::Stderr && !r.text().is_empty())
     );
     assert!(
         rows.iter()
-            .any(|r| r.kind == Kind::Stdout && r.text() == "main")
+            .any(|r| r.command == failure && r.kind == Kind::Status)
     );
 }
 
@@ -87,8 +126,8 @@ fn console_streams_both_pipes_before_git_exits() {
     let (tx, rx) = mpsc::channel();
     console.listen(Some(tx));
     let worker = std::thread::spawn(move || {
-        Job::default().bytes(repo.cmd(&["-c",
-            "alias.stream=!printf 'first output'; printf 'early error' >&2; for i in 1 2 3 4 5; do test -e release && break; sleep 1; done; printf ' done'",
+        run_write(repo.cmd(&["-c",
+            "alias.stream=!printf 'first output'; printf 'early error' >&2; for i in 1 2 3 4 5; do test -e release && break; sleep 1; done; git config test.stream complete; printf ' done'",
             "stream"]))
     });
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -108,5 +147,12 @@ fn console_streams_both_pipes_before_git_exits() {
     }
     assert!(!worker.is_finished());
     f.write("release", "");
-    assert_eq!(worker.join().unwrap().unwrap(), b"first output done");
+    worker.join().unwrap().unwrap();
+    assert_eq!(f.git(&["config", "test.stream"]), "complete");
+    assert!(
+        console
+            .tail(None, 20)
+            .iter()
+            .any(|r| r.kind == Kind::Stdout && r.text() == "first output done")
+    );
 }

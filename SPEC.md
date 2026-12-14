@@ -33,7 +33,7 @@ Use the rounded panels, focused borders, restrained colors, and compact labels o
 | ← | Focus the list when it is visible beside the preview. At the left edge, keep the current selection. |
 | Enter / Esc | Activate the selected item or return. In a text field, arrows edit or navigate the text and Esc returns to browsing. |
 | F1 | Open or close the Actions popup for the current view. |
-| v | Toggle a full-width Console output panel beneath the current view. Shift + Page Up / Down scrolls its transcript and End resumes live output. |
+| v | Toggle a bordered, full-width Console output panel beneath the current view. It records repository-changing Git commands and their output. Shift + Page Up / Down scrolls its transcript and End resumes live output. |
 | s | Pull with rebase in Changes, search History, or filter Branches by local or remote-qualified name. |
 | Space / x in Changes | Stage or unstage the highlighted file or all marked files in its section. Use x to toggle marks. |
 | Shift / F4 in Changes | Move to the next populated file section. F4 works when the terminal cannot report a standalone modifier. |

@@ -40,6 +40,10 @@ fn note(f: &mut Frame, area: Rect, msg: &str, color: Color) {
     );
 }
 
+pub fn panes_side_by_side(width: u16) -> bool {
+    width >= 78
+}
+
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     f.render_widget(Block::default().style(Style::default().bg(BG).fg(FG)), area);
@@ -79,7 +83,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     f.render_widget(Paragraph::new(Line::from(tabs)), bar);
 
-    if body.width < 78 {
+    if !panes_side_by_side(body.width) {
         if app.focus == Focus::Preview {
             preview(f, body, app);
         } else {
@@ -93,11 +97,14 @@ pub fn draw(f: &mut Frame, app: &App) {
         preview(f, detail, app);
     }
     let hints = match (app.focus, app.view) {
-        (Focus::Preview, _) => "← list   ↑↓ scroll   Shift+←→ pan",
-        (Focus::List, View::History) if app.results.is_some() => "↑↓ results   → files   Esc graph",
-        (Focus::List, View::History) => "↑↓ commits   → files",
-        (Focus::List, View::Files) => "↑↓ files   → patch   Esc history",
-        (Focus::List, View::Changes) => "↑↓ files   → patch",
+        (Focus::Preview, View::History) => "Enter files   ↑↓ scroll   Esc list",
+        (Focus::Preview, _) => "Esc list   ↑↓ scroll   Shift+←→ pan",
+        (Focus::List, View::History) if app.results.is_some() => {
+            "Enter files   ↑↓ results   Esc graph"
+        }
+        (Focus::List, View::History) => "Enter files   ↑↓ commits",
+        (Focus::List, View::Files) => "Enter patch   ↑↓ files   Esc history",
+        (Focus::List, View::Changes) => "Enter patch   ↑↓ files",
     };
     let search_hint = if app.view == View::Changes {
         ""

@@ -66,7 +66,10 @@ fn until(app: &mut App, rx: &Receiver<Msg>, ready: impl Fn(&App) -> bool) {
     }
 }
 fn key(app: &mut App, code: KeyCode) {
-    app.key(KeyEvent::new(code, KeyModifiers::NONE));
+    app.key(
+        KeyEvent::new(code, KeyModifiers::NONE),
+        ui::panes_side_by_side(120),
+    );
 }
 fn screen(app: &App, width: u16) -> String {
     let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
@@ -92,6 +95,9 @@ fn actions_and_history_search_keep_keys_inside_the_popup() {
     assert!(matches!(app.popup, Some(Popup::Actions(..))));
     key(&mut app, Left);
     assert!(matches!(app.popup, Some(Popup::Actions(..))));
+    key(&mut app, Down);
+    key(&mut app, Right);
+    assert!(matches!(app.popup, Some(Popup::Actions(_, 1))) && !app.quit);
     key(&mut app, Tab);
     assert!(app.view == View::Changes && matches!(app.popup, Some(Popup::Actions(..))));
     key(&mut app, F(1));
@@ -129,8 +135,16 @@ fn nested_launch_and_partially_staged_literal_path() {
     key(&mut app, Down);
     until(&mut app, &rx, |a| a.patch.is_some());
     assert!(screen(&app, 120).contains("+working copy"));
-    key(&mut app, Right);
+    app.key(KeyEvent::from(Right), ui::panes_side_by_side(48));
+    assert!(app.view == View::Changes && app.focus == Focus::List);
+    key(&mut app, Enter);
     assert!(screen(&app, 48).contains("+working copy"));
+    app.key(KeyEvent::from(Left), ui::panes_side_by_side(48));
+    assert!(app.focus == Focus::Preview);
+    key(&mut app, Esc);
+    assert!(app.focus == Focus::List);
+    key(&mut app, Right);
+    assert!(app.focus == Focus::Preview);
     key(&mut app, Left);
     assert!(app.view == View::Changes && app.focus == Focus::List);
     assert!(
@@ -245,6 +259,10 @@ fn review_merge_parents_and_return_from_search_with_escape() {
     assert!(screen(&app, 120).contains("Parent 2"));
     assert!(app.history().rows.iter().any(|r| r.lane.contains('\\')));
     key(&mut app, Right);
+    assert!(app.view == View::History && app.focus == Focus::Preview);
+    key(&mut app, Right);
+    assert!(app.view == View::History && app.focus == Focus::Preview);
+    key(&mut app, Enter);
     until(&mut app, &rx, |a| a.patch.is_some());
     assert_eq!(app.current_file().unwrap().path, Path::new("settings"));
     key(&mut app, F(1));
@@ -275,7 +293,7 @@ fn review_merge_parents_and_return_from_search_with_escape() {
         key(&mut app, Down);
     }
     assert_eq!(app.history().selected().unwrap().id, edited);
-    key(&mut app, Right);
+    key(&mut app, Enter);
     until(&mut app, &rx, |a| a.patch.is_some());
     assert_eq!(app.current_file().unwrap().path, Path::new("settings"));
     let patch = app.patch.as_ref().unwrap();

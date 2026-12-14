@@ -42,7 +42,8 @@ fn run() -> Result<()> {
             }
         });
         while !app.quit {
-            terminal.draw(|f| ui::draw(f, &app))?;
+            let frame = terminal.draw(|f| ui::draw(f, &app))?;
+            let split = ui::panes_side_by_side(frame.area.width);
             let first = rx.recv()?;
             for msg in std::iter::once(first).chain(rx.try_iter()).take(128) {
                 match msg {
@@ -50,7 +51,7 @@ fn run() -> Result<()> {
                         if let Event::Key(key) = event?
                             && key.kind != KeyEventKind::Release
                         {
-                            app.key(key);
+                            app.key(key, split);
                         }
                     }
                     msg => app.update(msg),

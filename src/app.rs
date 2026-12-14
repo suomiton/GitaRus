@@ -586,26 +586,29 @@ impl App {
             (Focus::List, _) => {}
         }
     }
+    fn has_selection(&self) -> bool {
+        match self.view {
+            View::Changes => self.working().is_some(),
+            View::History => self.history().selected().is_some(),
+            View::Files => self.current_file().is_some(),
+        }
+    }
     fn open(&mut self) {
-        match self.focus {
-            Focus::List if self.view == View::History && self.history().selected().is_some() => {
-                self.show(View::Files);
-                if self
-                    .history()
-                    .search
-                    .as_ref()
-                    .is_some_and(|q| q.changes && !q.term.is_empty())
-                {
-                    self.focus = Focus::Preview;
-                }
-            }
-            Focus::List
-                if self.working().is_some() && self.view == View::Changes
-                    || self.current_file().is_some() && self.view == View::Files =>
+        if !self.has_selection() {
+            return;
+        }
+        if self.view == View::History {
+            self.show(View::Files);
+            if self
+                .history()
+                .search
+                .as_ref()
+                .is_some_and(|q| q.changes && !q.term.is_empty())
             {
-                self.focus = Focus::Preview
+                self.focus = Focus::Preview;
             }
-            _ => {}
+        } else {
+            self.focus = Focus::Preview;
         }
     }
     fn move_by(&mut self, delta: isize) {
@@ -646,7 +649,7 @@ impl App {
             }
         }
     }
-    pub fn key(&mut self, key: KeyEvent) {
+    pub fn key(&mut self, key: KeyEvent, panes_side_by_side: bool) {
         use KeyCode::*;
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == Char('c') {
             self.quit = true;
@@ -656,7 +659,7 @@ impl App {
             match popup {
                 Popup::Actions(actions, i) => match key.code {
                     Esc | F(1) => {}
-                    Right | Enter => self.act(actions[i].clone()),
+                    Enter => self.act(actions[i].clone()),
                     code => {
                         let delta = match code {
                             Up => -1,
@@ -702,8 +705,9 @@ impl App {
                     .pan
                     .saturating_add_signed(if key.code == Right { 8 } else { -8 });
             }
-            Left => self.focus = Focus::List,
-            Right | Enter => self.open(),
+            Left if panes_side_by_side => self.focus = Focus::List,
+            Right if panes_side_by_side && self.has_selection() => self.focus = Focus::Preview,
+            Enter => self.open(),
             Up => self.move_by(-1),
             Down => self.move_by(1),
             PageUp => self.move_by(-12),

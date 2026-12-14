@@ -27,8 +27,9 @@ gitarus
 | Key | Action |
 | --- | --- |
 | ↑ / ↓ | Select a row or scroll the focused preview |
-| → / Enter | Open the selected commit, file, or menu item |
-| ← | Move focus from the preview to the list. At the left edge, keep the current selection |
+| → | Focus the preview when it is visible beside the list |
+| Enter | Open the selected commit or file, or run the highlighted menu action |
+| ← | Focus the list when it is visible beside the preview |
 | Esc | Close a popup or go back one level |
 | Tab / Shift + Tab | Switch between Changes and History |
 | F1 | Open or close the Actions popup |

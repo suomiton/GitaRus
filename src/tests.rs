@@ -4,7 +4,12 @@ use crate::git::{Comparison, PREVIEW_BYTES, Repo, Search, Side, Source};
 use crate::process::Job;
 use crate::ui;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{
+    Terminal,
+    backend::TestBackend,
+    buffer::{Buffer, Cell},
+    style::Modifier as TextModifier,
+};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -69,19 +74,47 @@ fn until(app: &mut App, rx: &Receiver<Msg>, ready: impl Fn(&App) -> bool) {
 fn key(app: &mut App, code: KeyCode) {
     app.key(KeyEvent::new(code, KeyModifiers::NONE));
 }
-fn screen(app: &App, width: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+fn render(app: &App, width: u16, height: u16) -> Buffer {
+    let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
     term.draw(|f| {
         ui::draw(f, app);
     })
     .unwrap();
-    let buffer = term.backend().buffer();
-    buffer
+    term.backend().buffer().clone()
+}
+fn row_text(row: &[Cell]) -> String {
+    row.iter().map(|cell| cell.symbol()).collect()
+}
+fn screen(app: &App, width: u16) -> String {
+    render(app, width, 24)
         .content
         .chunks(width as usize)
-        .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+        .map(row_text)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[test]
+fn header_scales_the_wordmark_and_keeps_the_active_tab_distinct() {
+    let f = Fixture::new();
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.changes.status.is_some());
+    key(&mut app, KeyCode::Tab);
+    for (width, height, logo) in [(120, 32, "▄▀▀▀▀"), (80, 24, "█▀▀"), (48, 16, "GitaRus")]
+    {
+        let frame = render(&app, width, height);
+        let [header, tabs, body, ..] = ui::regions(frame.area, &app);
+        let rows: Vec<_> = frame.content.chunks(width as usize).collect();
+        assert!(row_text(rows[0]).contains(logo));
+        let status = row_text(rows[(header.height - 1) as usize / 2]);
+        assert!(status.contains("Branch main") && status.contains("Remote none"));
+        let bar = rows[tabs.y as usize];
+        let active = row_text(bar).find("History").unwrap();
+        assert!(bar[active].modifier.contains(TextModifier::REVERSED));
+        if height >= 24 {
+            assert!(header.bottom() < tabs.y && tabs.bottom() < body.y);
+        }
+    }
 }
 
 #[test]
@@ -89,7 +122,10 @@ fn actions_and_history_search_keep_keys_inside_the_popup() {
     use KeyCode::*;
     let f = Fixture::new();
     let (mut app, _rx) = f.app();
-    assert!(!screen(&app, 80).lines().nth(1).unwrap().contains("Actions"));
+    let frame = render(&app, 80, 24);
+    let [_, tabs, ..] = ui::regions(frame.area, &app);
+    let bar = row_text(frame.content.chunks(80).nth(tabs.y as usize).unwrap());
+    assert!(bar.contains("Changes") && !bar.contains("Actions"));
     key(&mut app, Char('s'));
     assert!(app.popup.is_none());
     key(&mut app, F(1));

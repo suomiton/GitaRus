@@ -3,11 +3,13 @@ use crate::branch_list::{BranchDialog, BranchRow};
 use crate::branches::BranchOp;
 use crate::changes::Draft;
 use crate::console::Console;
-use crate::git::{File, Side, label};
+use crate::git::{Commit, File, Side, label};
+use crate::reset::{BranchReset, ResetMode};
 use ratatui::prelude::*;
 use ratatui::widgets::{
     Block, BorderType, Borders, Clear, Paragraph, Row, Table, TableState, Wrap,
 };
+use std::borrow::Cow;
 
 const BORDER: Color = Color::DarkGray;
 const FG: Color = Color::Reset;
@@ -32,6 +34,28 @@ fn apply_color_preference(buffer: &mut Buffer) {
 fn text(s: impl Into<String>, color: Color) -> Span<'static> {
     Span::styled(s.into(), Style::default().fg(color))
 }
+
+fn ellipsize(value: &str, width: usize) -> Cow<'_, str> {
+    let span = Span::raw(value);
+    if span.width() <= width {
+        return value.into();
+    }
+    if width == 0 {
+        return "".into();
+    }
+    let mut result = String::new();
+    let mut cells = 1; // Reserve the ellipsis.
+    for grapheme in span.styled_graphemes(Style::new()) {
+        cells += Span::raw(grapheme.symbol).width();
+        if cells > width {
+            break;
+        }
+        result.push_str(grapheme.symbol);
+    }
+    result.push('…');
+    result.into()
+}
+
 fn panel(title: &str, focus: bool) -> Block<'_> {
     Block::new()
         .borders(Borders::ALL)
@@ -52,6 +76,16 @@ fn content(f: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
     f.render_widget(block, area);
     inner
 }
+
+// Keep dialogs and small panes at their full usable size.
+fn pane(f: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
+    let inner = content(f, area, title, focused);
+    inner.inner(Margin {
+        horizontal: u16::from(inner.width >= 40),
+        vertical: u16::from(inner.height >= 14),
+    })
+}
+
 fn note(f: &mut Frame, area: Rect, msg: &str, color: Color) {
     f.render_widget(
         Paragraph::new(msg).fg(color).wrap(Wrap { trim: false }),
@@ -75,15 +109,25 @@ pub fn panes_side_by_side(width: u16) -> bool {
 }
 
 pub fn regions(area: Rect, app: &App) -> [Rect; 5] {
-    Layout::vertical([
+    let console_height = if app.console.open {
+        (area.height / 3).max(3).min(area.height.saturating_sub(5))
+    } else {
+        0
+    };
+    let height = area.height - console_height;
+    let gap = u16::from(height >= 22);
+    let logo_height = match (area.width, height) {
+        (96.., 26..) => 3,
+        (78.., 22..) => 2,
+        _ => 1,
+    };
+    let [header, _, tabs, _, body, console, footer] = Layout::vertical([
+        Constraint::Length(logo_height),
+        Constraint::Length(gap),
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(gap),
         Constraint::Fill(1),
-        Constraint::Length(if app.console.open {
-            (area.height / 3).max(3).min(area.height.saturating_sub(5))
-        } else {
-            0
-        }),
+        Constraint::Length(console_height),
         Constraint::Length(
             if (app.view == View::Changes && app.popup.is_none())
                 || (app.console.open
@@ -97,7 +141,8 @@ pub fn regions(area: Rect, app: &App) -> [Rect; 5] {
             },
         ),
     ])
-    .areas(area)
+    .areas(area);
+    [header, tabs, body, console, footer]
 }
 
 pub fn draw(f: &mut Frame, app: &App) -> usize {
@@ -114,7 +159,8 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
     } else {
         0
     };
-    header_bar(f, header, bar, app);
+    header_bar(f, header, app);
+    tabs(f, bar, app.view);
     view_body(f, body, app);
     draw_footer(f, footer, app);
     draw_popup(f, body, app);
@@ -122,54 +168,91 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
     offset
 }
 
-fn header_bar(f: &mut Frame, header: Rect, bar: Rect, app: &App) {
-    let name = app
-        .repo
-        .root
-        .file_name()
-        .unwrap_or(app.repo.root.as_os_str())
-        .to_string_lossy();
+fn wordmark(height: u16) -> Text<'static> {
+    let row = |gita, rus| Line::from(vec![Span::styled(gita, TEAL), Span::styled(rus, BLUE)]);
+    match height {
+        3 => Text::from(vec![
+            row("▄▀▀▀▀ █ ▀▀█▀▀ ▄▀▀▀▄ ", "█▀▀▀▄ █   █ ▄▀▀▀▀"),
+            row("█  ▀█ █   █   █▄▄▄█ ", "█▄▄▄▀ █   █ ▀▄▄▄ "),
+            row("▀▄▄▄▀ █   █   █   █ ", "█  ▀▄ ▀▄▄▄▀ ▄▄▄▄▀"),
+        ]),
+        2 => Text::from(vec![
+            row("█▀▀ █ ▀█▀ ▄▀█ ", "█▀█ █ █ █▀"),
+            row("█▄█ █  █  █▀█ ", "█▀▄ █▄█ ▄█"),
+        ]),
+        _ => Text::from(text(" ◆ GitaRus ", TEAL).bold().reversed()),
+    }
+}
+
+fn checkout_line(app: &App, width: u16, wide: bool) -> Line<'_> {
     let status = app.changes.status.as_ref();
     let branch = status.map_or("…", |s| s.branch.as_str());
     let remote = status.map_or("…", |s| s.remote.as_deref().unwrap_or("none"));
-    let identity_width = if header.width >= 70 {
-        (header.width / 3).min(36)
+    let divider = text(if wide { "  │  " } else { "  " }, BORDER);
+    let branch_label = Span::raw("Branch ");
+    let remote_label = Span::raw("Remote ");
+    let labels = branch_label.width() + divider.width() + remote_label.width();
+    let room = usize::from(width).saturating_sub(labels);
+    // Split the space evenly, letting either value use space the other doesn't need.
+    let remote_limit = (room / 2).max(room.saturating_sub(Span::raw(branch).width()));
+    let remote = Span::styled(ellipsize(remote, remote_limit), TEAL).bold();
+    let branch = Span::styled(ellipsize(branch, room.saturating_sub(remote.width())), GOLD).bold();
+    Line::from(vec![branch_label, branch, divider, remote_label, remote])
+}
+
+fn header_bar(f: &mut Frame, area: Rect, app: &App) {
+    let wide = area.width >= 70;
+    let header = area.inner(Margin::new(if wide { 2 } else { 1 }, 0));
+    let logo = wordmark(header.height);
+    let logo_width = logo.width() as u16;
+
+    // Group the checkout information on the right, reserving room for the repo.
+    let available = if wide {
+        header.width - (logo_width + 16).min(header.width / 2)
     } else {
-        0
+        header.width
     };
-    let [identity, branch_area, remote_area] = Layout::horizontal([
-        Constraint::Length(identity_width),
+    let checkout = checkout_line(app, available, wide);
+    let [identity, status] = Layout::horizontal([
         Constraint::Fill(1),
-        Constraint::Fill(1),
+        Constraint::Length(checkout.width() as u16),
     ])
     .areas(header);
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            text(" GitaRus  ", TEAL).bold(),
-            text(label(&name), FG),
-        ])),
-        identity,
-    );
-    f.render_widget(
-        Paragraph::new(Line::from(vec![text(" Branch ", DIM), text(branch, GOLD)])),
-        branch_area,
-    );
-    f.render_widget(
-        Paragraph::new(Line::from(vec![text(" Remote ", DIM), text(remote, TEAL)])),
-        remote_area,
-    );
-    let mut tabs = vec![text(" ", FG)];
-    let current = app.view.tab();
-    for (i, title) in ["Changes", "History", "Branches"].into_iter().enumerate() {
-        let span = text(format!(" {title} "), if i == current { TEAL } else { DIM });
-        tabs.push(if i == current {
-            span.bold().underlined()
-        } else {
-            span
-        });
-        tabs.push(text("  ", DIM));
+    let middle = |rect: Rect| rect.inner(Margin::new(0, u16::from(rect.height == 3)));
+    f.render_widget(checkout, middle(status));
+    if identity.width >= logo_width + 2 {
+        let [mark, repo] =
+            Layout::horizontal([Constraint::Length(logo_width), Constraint::Fill(1)])
+                .areas(identity);
+        f.render_widget(logo, mark);
+        let repo = middle(repo.inner(Margin::new(2, 0)));
+        let root = &app.repo.root;
+        let name = label(
+            &root
+                .file_name()
+                .unwrap_or(root.as_os_str())
+                .to_string_lossy(),
+        );
+        f.render_widget(
+            Span::raw(ellipsize(&name, usize::from(repo.width))).bold(),
+            repo,
+        );
     }
-    f.render_widget(Paragraph::new(Line::from(tabs)), bar);
+}
+
+fn tabs(f: &mut Frame, area: Rect, view: View) {
+    let pad = if area.width >= 40 { "  " } else { " " };
+    let mut tabs = Line::default();
+    for (i, title) in ["Changes", "History", "Branches"].into_iter().enumerate() {
+        tabs.push_span(pad);
+        let title = format!("{pad}{title}{pad}");
+        tabs.push_span(if i == view.tab() {
+            text(title, BLUE).bold().reversed()
+        } else {
+            text(title, DIM)
+        });
+    }
+    f.render_widget(tabs, area);
 }
 
 fn view_body(f: &mut Frame, body: Rect, app: &App) {
@@ -184,8 +267,9 @@ fn view_body(f: &mut Frame, body: Rect, app: &App) {
             listing(f, body, app);
         }
     } else {
-        let [list, detail] =
-            Layout::horizontal([Constraint::Percentage(35), Constraint::Fill(1)]).areas(body);
+        let [list, detail] = Layout::horizontal([Constraint::Percentage(35), Constraint::Fill(1)])
+            .spacing(u16::from(body.width >= 100))
+            .areas(body);
         listing(f, list, app);
         preview(f, detail, app);
     }
@@ -200,11 +284,13 @@ fn history_body(f: &mut Frame, body: Rect, app: &App) {
         }
         return;
     }
+    let gap = u16::from(body.width >= 100);
     let remaining = if app.history.branches_visible {
         let [tree, rest] = Layout::horizontal([
             Constraint::Length((body.width / 4).min(36)),
             Constraint::Fill(1),
         ])
+        .spacing(gap)
         .areas(body);
         branch_list(f, tree, app);
         rest
@@ -213,7 +299,9 @@ fn history_body(f: &mut Frame, body: Rect, app: &App) {
     };
     let graph = if app.history.details_visible {
         let [graph, details] =
-            Layout::horizontal([Constraint::Percentage(57), Constraint::Fill(1)]).areas(remaining);
+            Layout::horizontal([Constraint::Percentage(57), Constraint::Fill(1)])
+                .spacing(gap)
+                .areas(remaining);
         preview(f, details, app);
         graph
     } else {
@@ -268,6 +356,10 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         Some(Popup::Actions(..)) => " ↑↓ select   Enter apply   F1 / Esc close".to_owned(),
         Some(Popup::Search(_)) => " Tab next field   Enter search   Esc close".to_owned(),
         Some(Popup::BranchFilter { .. }) => " Type to filter   Enter apply   Esc cancel".to_owned(),
+        Some(Popup::ConfirmHardReset(_)) => " Enter HARD reset   Esc cancel".into(),
+        Some(Popup::BranchAction(dialog)) if matches!(dialog.operation, BranchOp::Reset(_)) => {
+            " ↑↓ mode   Enter select   Esc cancel".into()
+        }
         Some(Popup::BranchAction(dialog))
             if matches!(dialog.operation, BranchOp::Integrate(_)) && dialog.preview.is_none() =>
         {
@@ -394,7 +486,18 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
             outgoing(f, outer, app, Some(*index));
         }
         Some(Popup::Search(form)) => search(f, body, form),
-        Some(Popup::BranchAction(dialog)) => branch_dialog(f, body, dialog),
+        Some(Popup::BranchAction(dialog) | Popup::ConfirmHardReset(dialog)) => {
+            if let BranchOp::Reset(reset) = &dialog.operation {
+                reset_dialog(
+                    f,
+                    body,
+                    reset,
+                    matches!(app.popup, Some(Popup::ConfirmHardReset(_))),
+                );
+            } else {
+                branch_dialog(f, body, dialog);
+            }
+        }
         Some(Popup::BranchFilter { .. }) => {}
         None => {}
     }
@@ -549,7 +652,7 @@ fn branch_list(f: &mut Frame, area: Rect, app: &App) {
     } else {
         "Branches"
     };
-    let inner = content(f, area, title, app.focused_view() == View::Branches);
+    let inner = pane(f, area, title, app.focused_view() == View::Branches);
     if let Some(e) = &list.error {
         return note(f, inner, e, RED);
     }
@@ -638,6 +741,53 @@ fn branch_list(f: &mut Frame, area: Rect, app: &App) {
             }
         },
     );
+}
+
+fn reset_dialog(f: &mut Frame, area: Rect, reset: &BranchReset, confirm: bool) {
+    let title = if confirm {
+        "Confirm hard reset"
+    } else {
+        "Revert branch to this commit"
+    };
+    let width = area.width.min(76);
+    let inner_width = width.saturating_sub(2);
+    let mut lines = vec![
+        Line::from(text(reset.description(), BLUE).bold()),
+        Line::from(ellipsize(&reset.target.subject, usize::from(inner_width))),
+        Line::default(),
+    ];
+    if !confirm {
+        for (mode, name, color) in [
+            (ResetMode::Soft, "Soft reset", TEAL),
+            (ResetMode::Hard, "Hard reset", RED),
+        ] {
+            lines.push(if reset.mode == mode {
+                Line::from(text(format!("▸ {name} "), color).bold().reversed())
+            } else {
+                Line::from(format!("  {name}"))
+            });
+        }
+        lines.push(Line::default());
+    }
+    lines.push(Line::from(match reset.mode {
+        ResetMode::Soft => text("Move the branch only. Keep the index and working tree intact.", FG),
+        ResetMode::Hard => text("Discard all staged and unstaged tracked changes. Untracked files in the way may be deleted.", RED).bold(),
+    }));
+    if confirm {
+        lines.push(Line::from(text(
+            "Press Enter to run git reset --hard.",
+            GOLD,
+        )));
+    }
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let height = paragraph
+        .line_count(inner_width)
+        .saturating_add(2)
+        .min(area.height as usize);
+    let outer = centered(area, width, height as u16);
+    f.render_widget(Clear, outer);
+    let inner = content(f, outer, title, true);
+    f.render_widget(paragraph, inner);
 }
 
 fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
@@ -734,7 +884,7 @@ fn outgoing(f: &mut Frame, area: Rect, app: &App, selected: Option<usize>) {
     let data = app.changes.outgoing.as_ref();
     let target = data.and_then(|o| o.target.as_ref()).map(|t| t.display());
     let title = target.map_or_else(|| "Unpushed".into(), |t| format!("Unpushed → {t}"));
-    let inner = content(f, area, &title, selected.is_some());
+    let inner = pane(f, area, &title, selected.is_some());
     if let Some(error) = &app.changes.outgoing_error {
         return note(f, inner, error, RED);
     }
@@ -856,7 +1006,7 @@ fn changes_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
     } else {
         format!("Changes · {} marked", app.changes.marked.len())
     };
-    let inner = content(f, files, &title, focused);
+    let inner = pane(f, files, &title, focused);
     if let Some(e) = &app.changes.status_error {
         return note(f, inner, e, RED);
     }
@@ -916,6 +1066,76 @@ fn changes_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
         },
     );
 }
+
+fn ref_label(reference: &str) -> (Cow<'_, str>, Color) {
+    if let Some(branch) = reference.strip_prefix("HEAD -> ") {
+        (format!("HEAD→{branch}").into(), GOLD)
+    } else if reference == "HEAD" {
+        ("HEAD".into(), GOLD)
+    } else if let Some(tag) = reference.strip_prefix("tag: ") {
+        (format!("#{tag}").into(), TEAL)
+    } else {
+        (reference.into(), BLUE)
+    }
+}
+
+fn ref_badges(line: &mut Line, refs: &str, mut budget: usize, selected: bool) {
+    // Each badge has one cell of padding on either side and a gap after it.
+    const PADDING: usize = 3;
+    let mut refs = refs.split(", ").enumerate().peekable();
+    while let Some((i, reference)) = refs.next() {
+        let (mut name, mut color) = ref_label(reference);
+        let reserve = if refs.peek().is_some() {
+            "+1".len() + PADDING
+        } else {
+            0
+        };
+        if Span::raw(name.as_ref()).width() + PADDING + reserve > budget {
+            if i > 0 {
+                name = format!("+{}", 1 + refs.by_ref().count()).into();
+                color = BLUE;
+            } else if reference.starts_with("HEAD -> ") {
+                name = "HEAD".into();
+            } else if reference != "HEAD" && budget >= PADDING + 2 {
+                let max = budget.saturating_sub(PADDING + reserve).max(2);
+                name = ellipsize(&name, max).into_owned().into();
+            }
+        }
+        let badge = text(format!(" {name} "), color).bold();
+        if badge.width() + 1 > budget {
+            break;
+        }
+        budget -= badge.width() + 1;
+        // Invert against the row itself so badges also stand out with NO_COLOR.
+        line.push_span(if selected {
+            badge.not_reversed()
+        } else {
+            badge.reversed()
+        });
+        line.push_span(" ");
+    }
+}
+
+fn commit_line<'a>(lane: Span<'a>, commit: &'a Commit, width: usize, selected: bool) -> Line<'a> {
+    let mut line = Line::from(lane);
+    if !commit.refs.is_empty() {
+        // Keep at least half of a narrow column (up to 24 cells) for the subject.
+        let room = width.saturating_sub(line.width());
+        let subject = Span::raw(&commit.subject)
+            .width()
+            .min((room / 2).clamp(8, 24));
+        ref_badges(
+            &mut line,
+            &commit.refs,
+            room.saturating_sub(subject),
+            selected,
+        );
+    }
+    let remaining = width.saturating_sub(line.width());
+    line.push_span(Span::raw(ellipsize(&commit.subject, remaining)));
+    line
+}
+
 fn history_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
     let hist = app.history.active();
     let title = if let Some(q) = &hist.search {
@@ -932,7 +1152,7 @@ fn history_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
     } else {
         "History · HEAD".into()
     };
-    let inner = content(f, area, &format!("{title} · 2"), focused);
+    let inner = pane(f, area, &format!("{title} · 2"), focused);
     if let Some(err) = &hist.error {
         return note(f, inner, err, RED);
     }
@@ -946,45 +1166,54 @@ fn history_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
         };
         return note(f, inner, message, DIM);
     }
-    let widths = [
-        Constraint::Fill(1),
-        Constraint::Length((inner.width / 5).clamp(6, 24)),
-        Constraint::Length(10), // Git's YYYY-MM-DD author date.
-        Constraint::Length(8),
-    ];
-    let columns = match inner.width {
-        0..28 => 1,
-        28..64 => 3,
-        _ => 4,
+    let marker = text("▸ ", if focused { BLUE } else { DIM });
+    let gap = match inner.width {
+        0..64 => 1,
+        64..100 => 2,
+        _ => 3,
     };
+    let metadata = [(inner.width / 5).clamp(6, 24), 10, 8]; // Author, YYYY-MM-DD, hash.
+    let columns = match inner.width {
+        0..36 => &metadata[..0],
+        36..64 => &metadata[..2],
+        _ => &metadata[..],
+    };
+    let summary_width = usize::from(inner.width).saturating_sub(
+        marker.width() + columns.iter().map(|w| usize::from(w + gap)).sum::<usize>(),
+    );
+    let widths =
+        std::iter::once(Constraint::Fill(1)).chain(columns.iter().copied().map(Constraint::Length));
     let show_header = inner.height > 1;
+    let header_gap = u16::from(inner.height >= 18);
     let range = visible_rows(
         hist.rows.len(),
         hist.index,
-        inner.height - u16::from(show_header),
+        inner.height - u16::from(show_header) - header_gap,
     );
-    let mut state = TableState::default().with_selected(hist.index.saturating_sub(range.start));
-    let rows = hist.rows[range].iter().map(|row| {
+    let selected = hist.index.saturating_sub(range.start);
+    let mut state = TableState::default().with_selected(selected);
+    let rows = hist.rows[range].iter().enumerate().map(|(i, row)| {
         let lane = Span::styled(row.lane.replace('*', "●"), TEAL);
         let Some(commit) = &row.commit else {
             return Row::new([Line::from(lane)]);
         };
-        let mut summary = Line::from(vec![lane, Span::raw(commit.subject.as_str())]);
-        if !commit.refs.is_empty() {
-            summary.push_span(text(format!(" ({})", commit.refs), BLUE));
-        }
-        Row::new([
-            summary,
-            Line::from(commit.author.as_str()),
+        let row = Row::new([
+            commit_line(lane, commit, summary_width, i == selected),
+            Line::from(ellipsize(&commit.author, usize::from(metadata[0]))),
             Line::from(commit.date.as_str()),
             Line::from(Span::styled(&commit.id[..8], GOLD)),
-        ])
+        ]);
+        if i == selected { row.reversed() } else { row }
     });
-    let mut table = Table::new(rows, widths[..columns].iter().copied())
-        .highlight_symbol(text("▸ ", if focused { BLUE } else { DIM }))
-        .row_highlight_style(Style::new().reversed());
+    let mut table = Table::new(rows, widths)
+        .column_spacing(gap)
+        .highlight_symbol(marker);
     if show_header {
-        table = table.header(Row::new(["Commit", "Author", "Date", "Hash"]).bold());
+        table = table.header(
+            Row::new(["Commit", "Author", "Date", "Hash"])
+                .bold()
+                .bottom_margin(header_gap),
+        );
     }
     f.render_stateful_widget(table, inner, &mut state);
 }
@@ -1003,7 +1232,7 @@ fn files_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
     } else {
         "Files".into()
     };
-    let inner = content(f, area, &title, focused);
+    let inner = pane(f, area, &title, focused);
     if let Some(err) = app
         .history
         .detail_error
@@ -1027,7 +1256,7 @@ fn files_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
 fn preview(f: &mut Frame, area: Rect, app: &App) {
     let focus = app.focus == Focus::Preview;
     if app.view == View::History {
-        let inner = content(f, area, "Commit details · 3", focus);
+        let inner = pane(f, area, "Commit details · 3", focus);
         if let Some(e) = &app.history.detail_error {
             return note(f, inner, e, RED);
         }
@@ -1056,7 +1285,7 @@ fn preview(f: &mut Frame, area: Rect, app: &App) {
             .map(|(side, file)| format!("{side} · {}", file.name())),
         _ => app.current_file().map(File::name),
     };
-    let inner = content(f, area, title.as_deref().unwrap_or("Patch"), focus);
+    let inner = pane(f, area, title.as_deref().unwrap_or("Patch"), focus);
     if let Some(e) = &app.preview.error {
         return note(f, inner, e, RED);
     }

@@ -64,6 +64,10 @@ pub fn map_ref(pattern: &[u8], destination: &[u8], reference: &[u8]) -> Option<V
 
 impl Repo {
     pub fn branches(&self, job: &Job) -> Result<Branches> {
+        self.read_branches(job, None)
+    }
+
+    pub fn read_branches(&self, job: &Job, containing: Option<&str>) -> Result<Branches> {
         let mut remotes = String::from_utf8(job.bytes(self.cmd(&["remote"]))?)?
             .lines()
             .map(str::to_owned)
@@ -107,6 +111,9 @@ impl Repo {
             "--sort=refname",
             "--format=%(refname)%00%(symref)%00%(objectname)%00%(HEAD)%00%(upstream)%00%(subject)",
         ]);
+        if let Some(oid) = containing {
+            cmd.arg("--contains").arg(oid);
+        }
         cmd.args(prefixes);
         let mut items = Vec::new();
         for row in job
@@ -162,6 +169,7 @@ pub enum BranchOp {
         branch: Branch,
         local: OsString,
     },
+    Reset(Box<crate::reset::BranchReset>),
     Integrate(Box<crate::integration::Integration>),
     RebaseStep(RebaseAction, Box<PendingRebase>),
     Sequence(crate::recovery::Step, crate::recovery::Sequence),
@@ -210,6 +218,11 @@ impl BranchOp {
             Self::Checkout { local, .. } => {
                 format!("Checked out {}", local.to_string_lossy())
             }
+            Self::Reset(reset) => format!(
+                "Reset {} to {}",
+                reset.current.display(),
+                &reset.target.id[..8]
+            ),
             Self::Integrate(op) => match op.kind {
                 crate::integration::IntegrationKind::Merge => format!(
                     "Merged {} into {}",
@@ -240,6 +253,7 @@ impl BranchOp {
             Self::Push(_)
                 | Self::Pull(_)
                 | Self::Sync(_)
+                | Self::Reset(_)
                 | Self::Integrate(_)
                 | Self::RebaseStep(..)
                 | Self::Sequence(..)
@@ -255,6 +269,7 @@ impl BranchOp {
             Self::Fetch(_) => "Fetch branches",
             Self::Create { .. } => "Create branch",
             Self::Checkout { .. } => "Check out branch",
+            Self::Reset(_) => "Revert branch to this commit",
             Self::Integrate(op) => op.title(),
             Self::RebaseStep(action, _) => action.title(),
             Self::Sequence(step, state) => return state.title(*step).into(),
@@ -285,6 +300,7 @@ impl BranchOp {
                 format!("Track {} in a local branch", branch.display())
             }
             Self::Checkout { branch, .. } => format!("Switch working tree to {}", branch.display()),
+            Self::Reset(reset) => reset.description(),
             Self::Integrate(op) => op.description(),
             Self::RebaseStep(action, state) => action.description(state),
             Self::Sequence(step, state) => state.description(*step),
@@ -330,6 +346,7 @@ impl BranchOp {
                 Ok(Some((None, name.into())))
             }
             Self::Checkout { branch, local } => checkout(repo, branch, local),
+            Self::Reset(reset) => reset.run(repo).map(|()| None),
             Self::Sequence(step, state) => state.run(repo, *step).map(|()| None),
             Self::RebaseStep(action, state) => {
                 action.run(repo, state)?;

@@ -1,4 +1,5 @@
 use super::{App, BranchDialog, BranchOp, Draft, KeyCode, Popup, Side, View, shifted};
+use crate::reset::ResetMode;
 impl App {
     pub(super) fn popup_key(&mut self, popup: Popup, code: KeyCode) {
         use KeyCode::*;
@@ -36,8 +37,11 @@ impl App {
             }
             Popup::Outgoing(i) => self.outgoing_key(i, code),
             Popup::Actions(actions, i) => match code {
-                Esc | F(1) => {}
-                Enter => self.act(actions[i].clone()),
+                Esc | F(1) => self.commit_branches_task.invalidate(),
+                Enter if !matches!(actions[i], super::Action::CheckingBranches) => {
+                    self.commit_branches_task.invalidate();
+                    self.act(actions[i].clone());
+                }
                 code => {
                     let delta = match code {
                         Up => -1,
@@ -61,6 +65,11 @@ impl App {
                 }
             },
             Popup::BranchAction(dialog) => self.branch_dialog_key(dialog, code),
+            Popup::ConfirmHardReset(dialog) => match code {
+                Enter => self.pending_branch = Some(dialog),
+                Esc => {}
+                _ => self.popup = Some(Popup::ConfirmHardReset(dialog)),
+            },
             Popup::Search(mut form) => match code {
                 Esc => {}
                 Enter => {
@@ -104,6 +113,10 @@ impl App {
         use KeyCode::*;
         match code {
             Esc => self.integration_task.invalidate(),
+            Enter if matches!(&dialog.operation, BranchOp::Reset(reset) if reset.mode == ResetMode::Hard) =>
+            {
+                self.popup = Some(Popup::ConfirmHardReset(dialog));
+            }
             Enter
                 if matches!(dialog.operation, BranchOp::Integrate(_))
                     && dialog.preview.is_none() =>
@@ -119,6 +132,13 @@ impl App {
                 }
             }
             code => {
+                if let BranchOp::Reset(reset) = &mut dialog.operation {
+                    match code {
+                        Up | Left => reset.mode = ResetMode::Soft,
+                        Down | Right => reset.mode = ResetMode::Hard,
+                        _ => {}
+                    }
+                }
                 if let Some(value) = &mut dialog.input {
                     value.key(code);
                 }

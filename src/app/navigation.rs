@@ -262,7 +262,7 @@ impl App {
                 };
                 self.show(tabs[(self.view.tab() + step) % tabs.len()]);
             }
-            F(1) => self.popup = Some(Popup::Actions(self.actions(), 0)),
+            F(1) => self.open_actions(),
             Char('q') => self.quit = true,
             Esc => self.back(),
             Left if self.focused_view() == View::Branches => {

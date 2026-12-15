@@ -2,6 +2,8 @@ use super::{
     App, BranchDialog, BranchList, BranchOp, Draft, Focus, Form, Integration, IntegrationKind,
     KeyCode, Msg, Popup, RebaseAction, Side, Status, View,
 };
+use crate::branches::Branches;
+use crate::reset::{BranchReset, ResetMode};
 #[derive(Clone)]
 pub enum Action {
     EditFile,
@@ -16,6 +18,7 @@ pub enum Action {
     Search,
     ClearSearch,
     Branch(BranchOp),
+    CheckingBranches,
     FindBranch,
     Scope,
     ToggleBranches,
@@ -50,6 +53,12 @@ impl Action {
             Self::Pull => "Pull with rebase  ·  s".into(),
             Self::Outgoing => "View unpushed commits…".into(),
             Self::Search => "Search history…".into(),
+            Self::CheckingBranches => "Checking branches for this commit…".into(),
+            Self::Branch(BranchOp::Checkout { branch, .. })
+                if app.focused_view() == View::History =>
+            {
+                format!("Checkout branch · {}…", branch.display())
+            }
             Self::Branch(BranchOp::Fetch(None))
                 if app.view.is_history() && app.focused_view() != View::Branches =>
             {
@@ -112,7 +121,22 @@ impl App {
                 self.branches.actions(status, &mut actions);
             }
             View::Changes => self.changes.actions(&mut actions),
-            View::History | View::Files => self.history.actions(self.view, &mut actions),
+            View::History | View::Files => {
+                self.history.actions(self.view, &mut actions);
+                if self.view == View::History
+                    && self.history.active().selected().is_some()
+                    && status.and_then(Status::operation_name).is_none()
+                {
+                    if let Some(data) = &self.branches.data
+                        && self.branches.error.is_none()
+                        && !self.history.all
+                    {
+                        actions.extend(self.commit_actions(data));
+                    } else {
+                        actions.push(Action::CheckingBranches);
+                    }
+                }
+            }
         }
         if self.view == View::History {
             actions.extend([Action::ToggleBranches, Action::ToggleDetails]);
@@ -132,6 +156,84 @@ impl App {
         }
         actions.extend([Action::Refresh, Action::Quit]);
         actions
+    }
+
+    pub(super) fn open_actions(&mut self) {
+        let actions = self.actions();
+        if actions
+            .iter()
+            .any(|a| matches!(a, Action::CheckingBranches))
+            && let Some(commit) = self.history.active().selected()
+        {
+            let id = commit.id.clone();
+            self.commit_branches_task.start(
+                &self.repo,
+                &self.tx,
+                move |r, j| r.read_branches(j, Some(&id)),
+                Msg::CommitBranches,
+            );
+        }
+        self.popup = Some(Popup::Actions(actions, 0));
+    }
+
+    // HEAD-only history already guarantees reachability. In all-branches history
+    // Git filters the candidates with --contains, including for search results.
+    fn commit_actions(&self, branches: &Branches) -> Vec<Action> {
+        let Some(commit) = self.history.active().selected() else {
+            return Vec::new();
+        };
+        let current = branches.items.iter().find(|b| b.current);
+        let switchable = branches
+            .items
+            .iter()
+            .filter(|b| !b.current && !current.is_some_and(|head| head.upstream == b.reference));
+        let checkout =
+            |b: &crate::branches::Branch| Action::Branch(self.branches.checkout(b.clone()));
+        let tips: Vec<_> = switchable
+            .clone()
+            .filter(|b| b.oid == commit.id)
+            .map(checkout)
+            .collect();
+        if !tips.is_empty() {
+            return tips;
+        }
+        if let Some(current) = current {
+            if current.oid != commit.id {
+                return vec![Action::Branch(BranchOp::Reset(Box::new(BranchReset {
+                    current: current.clone(),
+                    target: commit.clone(),
+                    mode: ResetMode::Soft,
+                })))];
+            }
+        } else if self.history.all {
+            return switchable.map(checkout).collect();
+        }
+        Vec::new()
+    }
+
+    pub(super) fn resolve_commit_actions(&mut self, result: super::Outcome<Branches>) {
+        let Some(Popup::Actions(actions, _)) = &self.popup else {
+            return;
+        };
+        let Some(slot) = actions
+            .iter()
+            .position(|a| matches!(a, Action::CheckingBranches))
+        else {
+            return;
+        };
+        let resolved = match result {
+            Ok(data) => self.commit_actions(&data),
+            Err(error) => {
+                self.notice = Some(error);
+                Vec::new()
+            }
+        };
+        if let Some(Popup::Actions(actions, index)) = &mut self.popup {
+            if *index > slot {
+                *index = *index - 1 + resolved.len();
+            }
+            actions.splice(slot..=slot, resolved);
+        }
     }
 
     fn sync_action(&self) -> Option<Action> {
@@ -220,6 +322,7 @@ impl App {
                 });
             }
             Action::Branch(operation) => self.branch_dialog(operation),
+            Action::CheckingBranches => {}
             Action::Search => self.popup = Some(Popup::Search(Form::new())),
             Action::ClearSearch => {
                 self.history.results = None;

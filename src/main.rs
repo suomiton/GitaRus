@@ -10,6 +10,7 @@ mod integration;
 mod process;
 mod rebase;
 mod recovery;
+mod reset;
 mod revert;
 mod ui;
 

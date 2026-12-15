@@ -3,6 +3,53 @@ use crate::app::Action;
 use KeyCode::*;
 
 #[test]
+fn history_badges_lead_the_subject_and_stay_visible_on_selection() {
+    let f = Fixture::new();
+    f.write("file", "first");
+    f.commit_all("First commit");
+    f.git(&["tag", "v1"]);
+    f.write("file", "next");
+    f.commit_all("Keep the commit message visible");
+    f.git(&["branch", "topic"]);
+    f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let (mut app, rx) = f.app();
+    key(&mut app, Tab);
+    until(&mut app, &rx, |a| a.history.graph.done);
+    key(&mut app, Char('b'));
+    key(&mut app, Char('d'));
+
+    for selected in [true, false] {
+        let frame = render(&app, 140, 32);
+        let mut rows = frame.content.chunks(140);
+        let row = rows
+            .find(|r| row_text(r).contains("Keep the commit"))
+            .unwrap();
+        let text = row_text(row);
+        let (prefix, _) = text.split_once("Keep the commit").unwrap();
+        assert!(
+            prefix.contains("●  HEAD→main")
+                && prefix.contains("origin/main")
+                && prefix.contains("topic")
+        );
+        let at = |s| text[..text.find(s).unwrap()].chars().count();
+        assert_eq!(
+            row[at("HEAD")].modifier.contains(TextModifier::REVERSED),
+            !selected
+        );
+        assert_eq!(
+            row[at("Keep")].modifier.contains(TextModifier::REVERSED),
+            selected
+        );
+        assert!(row_text(rows.next().unwrap()).contains("#v1  First commit"));
+        key(&mut app, Down);
+    }
+
+    let compact = screen(&app, 80);
+    assert!(compact.contains("+2  Keep the commit"), "{compact}");
+    assert!(screen(&app, 48).contains("HEAD  Keep the"));
+}
+
+#[test]
 fn history_and_search_align_author_and_date_under_their_headers() {
     let f = Fixture::new();
     for (author, date, subject) in [
@@ -142,4 +189,167 @@ fn jumping_to_a_remote_branch_leaves_search_and_preserves_checkout() {
     });
     assert!(app.focus == Focus::List && app.history.all && app.history.results.is_none());
     assert_eq!(f.git(&["branch", "--show-current"]), "main");
+}
+
+fn open_reset(app: &mut App) {
+    choose_action(app, |a| matches!(a, Action::Branch(BranchOp::Reset(_))));
+    assert!(matches!(app.popup, Some(Popup::BranchAction(_))));
+}
+
+#[test]
+fn reset_from_history_preserves_the_index_or_discards_changes_after_confirmation() {
+    for hard in [false, true] {
+        let f = Fixture::new();
+        f.write("file", "base");
+        let base = f.commit_all("Base version");
+        f.write("file", "tip");
+        let tip = f.commit_all("New version");
+        f.write("file", "index");
+        f.git(&["add", "file"]);
+        f.write("file", "worktree");
+        f.write("other", "untracked");
+
+        let (mut app, rx) = f.app();
+        key(&mut app, Tab);
+        until(&mut app, &rx, |a| {
+            a.history.graph.done && a.branches.data.is_some() && a.changes.status.is_some()
+        });
+        assert!(
+            !app.actions()
+                .iter()
+                .any(|a| matches!(a, Action::Branch(BranchOp::Reset(_))))
+        );
+        key(&mut app, Char('b'));
+        key(&mut app, Char('d'));
+        key(&mut app, Down);
+        open_reset(&mut app);
+        let dialog = screen(&app, 100);
+        assert!(dialog.contains("▸ Soft reset") && dialog.contains("Hard reset"));
+        assert!(
+            dialog.contains(&base[..8])
+                && dialog.contains(&tip[..8])
+                && dialog.contains("Base version")
+        );
+        if hard {
+            key(&mut app, Down);
+            key(&mut app, Enter);
+            assert!(
+                app.pending_branch.is_none() && screen(&app, 48).contains("Discard all staged")
+            );
+            key(&mut app, Esc);
+            assert!(app.popup.is_none());
+            assert_eq!(f.git(&["rev-parse", "HEAD"]), tip);
+            assert_eq!(
+                fs::read_to_string(f.root().join("file")).unwrap(),
+                "worktree"
+            );
+            open_reset(&mut app);
+            key(&mut app, Down);
+            key(&mut app, Enter);
+            assert!(matches!(app.popup, Some(Popup::ConfirmHardReset(_))));
+        }
+        apply_branch(&mut app);
+        assert!(app.popup.is_none(), "{}", screen(&app, 100));
+        assert_eq!(f.git(&["rev-parse", "HEAD"]), base);
+        assert_eq!(
+            f.git(&["show", ":file"]),
+            if hard { "base" } else { "index" }
+        );
+        assert_eq!(
+            fs::read_to_string(f.root().join("file")).unwrap(),
+            if hard { "base" } else { "worktree" }
+        );
+        assert_eq!(
+            fs::read_to_string(f.root().join("other")).unwrap(),
+            "untracked"
+        );
+        until(&mut app, &rx, |a| {
+            a.history.graph.done
+                && a.history.graph.selected().is_some_and(|c| c.id == base)
+                && a.branches.current().is_some_and(|b| b.oid == base)
+        });
+    }
+}
+
+#[test]
+fn reviewed_reset_rejects_a_switched_branch_or_moved_tip() {
+    let f = Fixture::new();
+    f.write("file", "base");
+    f.commit_all("First");
+    f.write("file", "second");
+    let tip = f.commit_all("Second");
+    let (mut app, rx) = f.app();
+    key(&mut app, Tab);
+    until(&mut app, &rx, |a| {
+        a.branches.data.is_some() && a.history.graph.done
+    });
+    key(&mut app, Down);
+    open_reset(&mut app);
+    key(&mut app, Down);
+    key(&mut app, Enter);
+    key(&mut app, Enter);
+    let dialog = app.pending_branch.take().unwrap();
+    f.git(&["switch", "-qc", "other"]);
+    assert!(dialog.operation.run(&app.repo).is_err());
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), tip);
+    f.git(&["switch", "main"]);
+    f.write("file", "new");
+    let new = f.commit_all("Another commit");
+    assert!(dialog.operation.run(&app.repo).is_err());
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), new);
+}
+
+#[test]
+fn history_offers_checkout_for_other_branch_tips_and_their_earlier_commits() {
+    let f = Fixture::new();
+    f.write("file", "base");
+    f.commit_all("Base");
+    f.git(&["switch", "-qc", "topic"]);
+    f.write("file", "one");
+    let earlier = f.commit_all("Topic work");
+    f.write("file", "two");
+    let tip = f.commit_all("Topic tip");
+    f.git(&["switch", "main"]);
+    let (mut app, rx) = f.app();
+    key(&mut app, Tab);
+    until(&mut app, &rx, |a| {
+        a.history.graph.done && a.branches.data.is_some()
+    });
+    choose_action(&mut app, |a| matches!(a, Action::Scope));
+    until(&mut app, &rx, |a| a.history.graph.done);
+    for oid in [&earlier, &tip] {
+        app.history.graph.index = app
+            .history
+            .graph
+            .rows
+            .iter()
+            .position(|row| row.commit.as_ref().is_some_and(|c| c.id == *oid))
+            .unwrap();
+        key(&mut app, F(1));
+        until(
+            &mut app,
+            &rx,
+            |a| matches!(&a.popup,Some(Popup::Actions(items,_)) if !items.iter().any(|item| matches!(item,Action::CheckingBranches))),
+        );
+        let Some(Popup::Actions(items, _)) = &app.popup else {
+            panic!()
+        };
+        assert!(
+            !items
+                .iter()
+                .any(|a| matches!(a, Action::Branch(BranchOp::Reset(_))))
+        );
+        let index=items.iter().position(|a|matches!(a,Action::Branch(BranchOp::Checkout {branch,..}) if branch.display()=="topic")).unwrap();
+        assert!(screen(&app, 120).contains("Checkout branch · topic"));
+        for _ in 0..index {
+            key(&mut app, Down);
+        }
+        key(&mut app, Enter);
+        if *oid == earlier {
+            key(&mut app, Esc);
+        }
+    }
+    apply_branch(&mut app);
+    assert_eq!(f.git(&["branch", "--show-current"]), "topic");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), tip);
 }

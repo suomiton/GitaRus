@@ -30,6 +30,7 @@ pub enum Msg {
     Console,
     Input(std::io::Result<Event>),
     IntegrationPreview(u64, Outcome<Vec<String>>),
+    CommitBranches(u64, Outcome<Branches>),
     Branches(u64, Outcome<Branches>),
     StageWarning(Vec<File>, String),
     RevertReview(Outcome<crate::revert::Revert>),
@@ -113,6 +114,7 @@ pub enum Popup {
     Search(Form),
     BranchFilter { previous: String },
     BranchAction(BranchDialog),
+    ConfirmHardReset(BranchDialog),
 }
 
 #[derive(Default)]
@@ -188,6 +190,7 @@ pub struct App {
     pub branches: BranchList,
     pub pending_branch: Option<BranchDialog>,
     integration_task: Task,
+    commit_branches_task: Task,
     branches_task: Task,
     pub quit: bool,
 }
@@ -227,6 +230,7 @@ impl App {
             solo_shift: None,
             branches: BranchList::default(),
             integration_task: Task::default(),
+            commit_branches_task: Task::default(),
             branches_task: Task::default(),
             pending_branch: None,
             quit: false,
@@ -415,6 +419,9 @@ impl App {
                 Ok(data) => self.branches.replace(data),
                 Err(e) => self.branches.error = Some(e),
             },
+            Msg::CommitBranches(id, result) if id == self.commit_branches_task.id => {
+                self.resolve_commit_actions(result);
+            }
             Msg::Status(id, result) if id == self.changes.status_task.id => {
                 self.accept_status(result)
             }
@@ -483,9 +490,7 @@ impl App {
             }
             View::History => {
                 self.read_detail();
-                if self.history.branches_visible {
-                    self.read_branches();
-                }
+                self.read_branches();
             }
             View::Files => {
                 self.read_files();
@@ -517,9 +522,7 @@ impl App {
             self.show(View::History);
         } else if self.view == View::History {
             self.read_detail();
-            if self.history.branches_visible {
-                self.read_branches();
-            }
+            self.read_branches();
         } else if self.view == View::Branches {
             self.read_branches();
         }

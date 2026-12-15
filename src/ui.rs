@@ -257,7 +257,7 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         ""
     };
     let mut footer_text = match &app.popup {
-        Some(Popup::Revert(..)) => " Enter revert   Esc cancel   ↑↓ review files".into(),
+        Some(Popup::Revert(..)) => " Enter confirm   Esc cancel   ↑↓ review files".into(),
         Some(Popup::StageWarning(..)) => " Enter stage anyway   Esc cancel".into(),
         Some(Popup::DiscardDraft { .. }) => " Enter discard   Esc keep editing".into(),
         Some(Popup::Commit(_)) => " Enter commit   F3 newline   Esc cancel".to_owned(),
@@ -400,23 +400,14 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
 
 fn revert_dialog(f: &mut Frame, body: Rect, review: &crate::revert::Revert, index: usize) {
     let title = format!("Revert {} changes", review.side.to_string().to_lowercase());
-    let message = if review.side == Side::Staged {
+    let message = if review.deletions == review.files.len() {
+        "Permanently delete the listed untracked files from disk?"
+    } else if review.deletions > 0 {
+        "Restore tracked files from the index and permanently delete the files marked Delete?"
+    } else if review.side == Side::Staged {
         "Discard the selected staged changes? Separate unstaged edits and newly added files stay on disk."
     } else {
         "Discard the selected unstaged edits and restore their staged versions?"
-    };
-    let message = if review.untracked_kept > 0 {
-        format!(
-            "{message}\nKeeping {} untracked {} on disk.",
-            review.untracked_kept,
-            if review.untracked_kept == 1 {
-                "entry"
-            } else {
-                "entries"
-            }
-        )
-    } else {
-        message.to_owned()
     };
     let paragraph = Paragraph::new(message).fg(GOLD).wrap(Wrap { trim: false });
     let width = body.width.min(78);
@@ -438,7 +429,12 @@ fn revert_dialog(f: &mut Frame, body: Rect, review: &crate::revert::Revert, inde
         Layout::vertical([Constraint::Length(lines + 1), Constraint::Fill(1)]).areas(inner);
     f.render_widget(paragraph, msg);
     draw_rows(f, files, review.files.len(), index, true, |i| {
-        file_line(&review.files[i])
+        let file = &review.files[i];
+        if file.status == "?" {
+            Line::from(vec![text("Delete  ", RED), text(file.name(), FG)])
+        } else {
+            file_line(file)
+        }
     });
 }
 

@@ -81,12 +81,6 @@ impl App {
             self.notice = Some("Resolve the selected conflict before reverting.".into());
             return;
         }
-        if files.iter().all(|file| file.status == "?") {
-            self.notice = Some(
-                "Untracked files have no indexed version to restore. They are kept on disk.".into(),
-            );
-            return;
-        }
         self.changes.index_busy = true;
         self.notice = Some("Reading selected changes…".into());
         let (repo, tx) = (self.repo.clone(), self.tx.clone());
@@ -99,11 +93,7 @@ impl App {
 
     pub(super) fn revert(&mut self, review: crate::revert::Revert) {
         self.write_files("Reverting selected files…", move |repo, _| {
-            Some(
-                review
-                    .run(repo)
-                    .map(|()| format!("Reverted {}", crate::counted(review.files.len(), "file"))),
-            )
+            Some(review.run(repo).map(|()| review.success_message()))
         });
     }
 

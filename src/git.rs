@@ -409,30 +409,34 @@ impl Repo {
         let mut files = Vec::new();
         for (side, file) in status.files {
             if file.untracked_directory() && expanded.contains(&file.path) {
-                let mut cmd = self.cmd(&["ls-files", "--others", "--exclude-standard", "-z", "--"]);
-                cmd.arg(&file.path);
-                files.extend(
-                    job.bytes(cmd)?
-                        .split(|b| *b == 0)
-                        .filter(|p| !p.is_empty())
-                        .map(|p| {
-                            (
-                                side,
-                                File {
-                                    // ls-files treats an embedded repository as a single entry.
-                                    path: path(p.strip_suffix(b"/").unwrap_or(p)),
-                                    status: "?".into(),
-                                    old: None,
-                                },
-                            )
-                        }),
-                );
+                let entries = self.untracked_files(job, [file.path.as_path()])?;
+                files.extend(entries.into_iter().map(|f| (side, f)));
             } else {
                 files.push((side, file));
             }
         }
         status.files = files;
         Ok(status)
+    }
+
+    pub fn untracked_files<'a>(
+        &self,
+        job: &Job,
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<Vec<File>> {
+        let mut cmd = self.cmd(&["ls-files", "--others", "--exclude-standard", "-z", "--"]);
+        cmd.args(paths);
+        Ok(job
+            .bytes(cmd)?
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| File {
+                // ls-files treats an embedded repository as a single entry.
+                path: path(p.strip_suffix(b"/").unwrap_or(p)),
+                status: "?".into(),
+                old: None,
+            })
+            .collect())
     }
 
     pub fn history(

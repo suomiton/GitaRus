@@ -9,7 +9,7 @@ use std::path::Path;
 pub struct Revert {
     pub side: Side,
     pub files: Vec<File>,
-    pub untracked_kept: usize,
+    pub deletions: usize,
     patch: Vec<u8>,
     branch: Option<OsString>,
 }
@@ -65,21 +65,16 @@ fn apply(repo: &Repo, patch: &Path, args: &[&str]) -> Result<()> {
 }
 
 impl Revert {
-    pub fn review(repo: &Repo, side: Side, mut files: Vec<File>) -> Result<Self> {
+    pub fn review(repo: &Repo, side: Side, files: Vec<File>) -> Result<Self> {
         ensure!(
             side != Side::Conflicted,
             "Resolve conflicted files before reverting them."
         );
-        let selected = files.len();
-        files.retain(|f| f.status != "?");
-        let untracked_kept = selected - files.len();
-        ensure!(
-            !files.is_empty(),
-            "Untracked files have no staged version to restore. They were kept on disk."
-        );
+        let (mut files, untracked): (Vec<_>, Vec<_>) =
+            files.into_iter().partition(|f| f.status != "?");
         let tracked: Vec<_> = files.iter().collect();
         let branch = check_paths(repo, side, &tracked)?;
-        let patch = reverse_patch(repo, side, &tracked)?;
+        let mut patch = reverse_patch(repo, side, &tracked)?;
         ensure!(
             !patch
                 .split(|b| *b == b'\n')
@@ -90,30 +85,32 @@ impl Revert {
             "Open the submodule to revert changes in its own working tree."
         );
         ensure!(
-            !patch.is_empty(),
+            tracked.is_empty() || !patch.is_empty(),
             "There are no tracked edits to revert. Refresh Changes to review the selection."
         );
+        let deletions = untracked_deletions(repo, &untracked)?;
+        let deletion_count = deletions.len();
+        if !deletions.is_empty() {
+            patch.extend(deletion_patch(repo, &deletions)?);
+        }
+        files.extend(deletions);
+        ensure!(!files.is_empty(), "Select a file to revert.");
         Ok(Self {
             files,
             side,
             patch,
             branch,
-            untracked_kept,
+            deletions: deletion_count,
         })
     }
 
     pub fn run(&self, repo: &Repo) -> Result<()> {
-        let tracked: Vec<_> = self.files.iter().collect();
-        ensure!(
-            check_paths(repo, self.side, &tracked)? == self.branch
-                && reverse_patch(repo, self.side, &tracked)? == self.patch,
-            "The checkout or selected changes changed during review. Open the confirmation again."
-        );
+        self.verify(repo)?;
         let delta = patch_file(&self.patch)?;
         if self.side == Side::Unstaged {
             return apply(repo, delta.path(), &[]);
         }
-        let work = self.staged_work_patch(repo, &tracked)?;
+        let work = self.staged_work_patch(repo)?;
         let work = (!work.is_empty()).then(|| patch_file(&work)).transpose()?;
         if let Some(work) = &work {
             apply(repo, work.path(), &["--check"])?;
@@ -129,9 +126,31 @@ impl Revert {
         Ok(())
     }
 
-    fn staged_work_patch(&self, repo: &Repo, tracked: &[&File]) -> Result<Vec<u8>> {
+    fn verify(&self, repo: &Repo) -> Result<()> {
+        let live = Self::review(repo, self.side, self.files.clone())?;
+        ensure!(
+            live.branch == self.branch && live.files == self.files && live.patch == self.patch,
+            "The checkout or selected changes changed during review. Open the confirmation again."
+        );
+        Ok(())
+    }
+
+    pub fn success_message(&self) -> String {
+        let restored = self.files.len() - self.deletions;
+        match (restored, self.deletions) {
+            (_, 0) => format!("Reverted {}", crate::counted(restored, "file")),
+            (0, n) => format!("Deleted {}", crate::counted(n, "untracked file")),
+            (_, n) => format!(
+                "Reverted {} and deleted {}",
+                crate::counted(restored, "file"),
+                crate::counted(n, "untracked file")
+            ),
+        }
+    }
+
+    fn staged_work_patch(&self, repo: &Repo) -> Result<Vec<u8>> {
         let mut work = Vec::new();
-        for &file in tracked {
+        for file in &self.files {
             let exists = match repo.root.join(&file.path).symlink_metadata() {
                 Ok(_) => true,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
@@ -172,6 +191,82 @@ impl Revert {
         }
         Ok(merged)
     }
+}
+
+// An isolated index lets Git produce one deletion patch for the exact paths,
+// including empty files, binary data and symlinks. The real index stays intact.
+fn deletion_patch(repo: &Repo, files: &[File]) -> Result<Vec<u8>> {
+    let temp = tempfile::tempdir()?;
+    let index = temp.path().join("index");
+    let paths = temp.path().join("paths");
+    let mut names = Vec::new();
+    for file in files {
+        names.extend_from_slice(file.path.as_os_str().as_encoded_bytes());
+        names.push(0);
+    }
+    std::fs::write(&paths, &names)?;
+    let mut add = repo.cmd(&[
+        "-c",
+        "core.hooksPath=/dev/null",
+        "add",
+        "--intent-to-add",
+        "--pathspec-file-nul",
+        "--pathspec-from-file",
+    ]);
+    add.env("GIT_INDEX_FILE", &index).arg(&paths);
+    let job = Job::default();
+    job.bytes(add)?;
+    // A selected file could have become a directory while Git resolved its pathspec.
+    let mut list = repo.cmd(&["ls-files", "-z"]);
+    list.env("GIT_INDEX_FILE", &index);
+    ensure!(
+        job.bytes(list)? == names,
+        "The selected paths changed. Review Changes again."
+    );
+    let mut cmd = diff(repo, &["--ita-invisible-in-index", "-R", "--"]);
+    cmd.env("GIT_INDEX_FILE", &index);
+    let patch = job.bytes(cmd)?;
+    ensure!(
+        !patch.is_empty(),
+        "The untracked files changed. Review Changes again."
+    );
+    Ok(patch)
+}
+
+fn untracked_deletions(repo: &Repo, selected: &[File]) -> Result<Vec<File>> {
+    let mut files = Vec::new();
+    for batch in selected.chunks(16) {
+        let entries =
+            repo.untracked_files(&Job::default(), batch.iter().map(|f| f.path.as_path()))?;
+        for selected in batch {
+            let present = entries.iter().any(|f| {
+                f.path == selected.path
+                    || (selected.untracked_directory() && f.path.starts_with(&selected.path))
+            });
+            ensure!(
+                present,
+                "{} is no longer an untracked selection. Review Changes again.",
+                selected.name()
+            );
+        }
+        files.extend(entries);
+    }
+    files.sort_by(|a, b| {
+        a.path
+            .as_os_str()
+            .as_encoded_bytes()
+            .cmp(b.path.as_os_str().as_encoded_bytes())
+    });
+    files.dedup_by(|a, b| a.path == b.path);
+    for file in &files {
+        let kind = repo.root.join(&file.path).symlink_metadata()?.file_type();
+        ensure!(
+            kind.is_file() || kind.is_symlink(),
+            "{} is not a regular file or symlink. Select individual files to delete.",
+            file.name()
+        );
+    }
+    Ok(files)
 }
 
 fn check_paths(repo: &Repo, side: Side, files: &[&File]) -> Result<Option<OsString>> {

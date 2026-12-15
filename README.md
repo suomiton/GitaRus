@@ -52,8 +52,7 @@ The **Branches** tab shows local branches and each remote in separate trees. It 
 
 Use ↑ and ↓ to move between visible rows. Press → to expand a folder or ← to collapse it. On a branch or a closed folder, ← selects its parent. Press `Enter` on a branch to open its actions. Press `s` to search full branch names, including names such as `upstream/feature/ui/buttons`. Search opens matching paths. Press `Enter` to keep the results and `Esc` to clear the filter and restore your folder layout.
 
-- Press `n` to create a local branch from the selected branch. Before the first commit, the dialog lets you name and check out the initial branch.
-- To create a branch on a server, choose **Create branch on** with the destination remote in its name. The new remote branch starts at the selected commit. Your working tree stays on its current branch.
+- Press `n` or choose **Create branch** to create and check out a local branch at the selected commit. Before the first commit, this names the initial branch. To publish it, press `p` in **Changes** and confirm the displayed remote and branch. A remote can have any name, such as `team` or `fork`.
 - Select a branch and press `Enter` for its actions. **Check out branch** switches the working tree. For a remote branch, you can choose the local tracking branch name.
 - To merge, commit or stash tracked changes, check out the destination branch, highlight a local or fetched source branch, then press `Enter` and choose **Merge … into …**. Review the incoming commits and fast-forward status, then press `Enter` to merge or `Esc` to cancel. A remote-tracking source uses its last fetched commit.
 - To rebase, check out the branch whose commits you want to replay, highlight the local or fetched branch to use as its new base, and press `Enter`. For example, choose **Rebase feature/login onto upstream/main**. The preview lists the commits Git expects to replay. Press `Enter` to confirm or `Esc` to cancel. Replayed commits get new IDs.
@@ -78,7 +77,7 @@ Use ↑ and ↓ to move between visible rows. Press → to expand a folder or �
 | Shift / F4 in Changes | Jump to the next file section |
 | c / p in Changes | Commit staged changes / push the current branch |
 | s | Pull with rebase in Changes, search History, or filter Branches |
-| n | Create a local branch from the Branches tab |
+| n | Create and check out a branch from the Branches tab |
 | Page Up / Page Down | Move by several rows |
 | Shift + ← / → | Pan a focused preview horizontally |
 | q | Quit |

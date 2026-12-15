@@ -45,7 +45,6 @@ impl Action {
             Self::Pull => "Pull with rebase  ·  s".into(),
             Self::Outgoing => "View unpushed commits…".into(),
             Self::Search => "Search history…".into(),
-            Self::Branch(BranchOp::Publish { remote, .. }) => format!("Create branch on {remote}…"),
             Self::Branch(BranchOp::Fetch(_)) if app.view.is_history() => {
                 "Fetch all remotes…".into()
             }
@@ -254,21 +253,9 @@ impl BranchList {
         if let Some(data) = &self.data
             && !data.remotes.is_empty()
         {
-            let selected_remote = self.selected_remote();
-            actions.push(Action::Branch(BranchOp::Fetch(selected_remote.cloned())));
-            actions.extend(
-                data.remotes
-                    .iter()
-                    .filter(|r| selected_remote.is_none_or(|selected| selected == *r))
-                    .cloned()
-                    .map(|remote| {
-                        Action::Branch(BranchOp::Publish {
-                            base: selected.cloned(),
-                            remote,
-                            name: String::new(),
-                        })
-                    }),
-            );
+            actions.push(Action::Branch(BranchOp::Fetch(
+                self.selected_remote().cloned(),
+            )));
         }
     }
     fn create_action(&self, status: Option<&Status>) -> Action {

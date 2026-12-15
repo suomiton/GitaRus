@@ -39,7 +39,7 @@ Use the rounded panels, focused borders, restrained colors, and compact labels o
 | Space / x in Changes | Stage or unstage the highlighted file or all marked files in its section. Use x to toggle marks. |
 | Shift / F4 in Changes | Move to the next populated file section. F4 works when the terminal cannot report a standalone modifier. |
 | c / p in Changes | Open the commit dialog / push the current branch to its displayed destination. |
-| n in Branches | Create a local branch from the selected starting point. |
+| n in Branches | Create and check out a local branch from the selected starting point. |
 
 Moving the highlight updates the preview. Repository actions have context-specific shortcuts and appear in F1. The footer shows controls for the focused pane.
 
@@ -71,7 +71,7 @@ Keep the checked-out branch and its configured tracking remote in the header acr
 
 | Action | Behavior |
 | --- | --- |
-| Create or switch branch | Create locally or on a named remote from the selected commit. Remote creation requires an unused destination or an identical tip. Check out remote branches through a local tracking branch. Surface Git’s explanation if local edits prevent the switch. |
+| Create or switch branch | Create and check out a local branch from the selected commit. Publish it on the first confirmed push to the displayed destination. Check out remote branches through a local tracking branch. Surface Git’s explanation if local edits prevent the switch. |
 | Delete branch | Confirm the selected local or remote target. Use Git’s merged-branch check locally. On a remote, require the user to type the full remote/branch name and require its tip to match the selected remote-tracking commit. |
 | Fetch | Fetch the selected remote or all configured fetch targets. Refresh refs and the graph as results arrive. |
 | Merge | With `feature/login` checked out, label the action **Merge upstream/main into feature/login**. Preview incoming commits and fast-forward eligibility, then require a clean tracked working tree before running Git’s merge. |

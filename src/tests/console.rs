@@ -72,7 +72,6 @@ fn transcript_only_records_repository_writes_including_failures() {
         unborn: false,
     };
     create.run(&repo).unwrap();
-    run_write(repo.cmd(&["switch", "feature"])).unwrap();
     let storage = tempdir().unwrap();
     let bare = storage.path().join("remote.git");
     let bare = bare.to_str().unwrap();
@@ -101,8 +100,7 @@ fn transcript_only_records_repository_writes_including_failures() {
     let expected = [
         "add -A",
         "reset -q",
-        "branch --no-track",
-        "switch feature",
+        "switch --no-track -c feature",
         "push --no-follow-tags",
         "fetch -- origin",
         "pull --rebase --no-autostash",

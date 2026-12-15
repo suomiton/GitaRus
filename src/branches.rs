@@ -152,11 +152,6 @@ pub enum BranchOp {
     Push(crate::changes::PushTarget),
     Pull(crate::changes::PullSource),
     Fetch(Option<String>),
-    Publish {
-        base: Option<Branch>,
-        remote: String,
-        name: String,
-    },
     Create {
         base: Option<Branch>,
         name: String,
@@ -177,7 +172,7 @@ pub enum BranchOp {
 impl BranchOp {
     pub fn initial_input(&self) -> Option<String> {
         match self {
-            BranchOp::Create { name, .. } | BranchOp::Publish { name, .. } => Some(name.clone()),
+            BranchOp::Create { name, .. } => Some(name.clone()),
             BranchOp::Checkout { branch, local } if branch.remote.is_some() => {
                 Some(local.to_string_lossy().into_owned())
             }
@@ -187,9 +182,7 @@ impl BranchOp {
     }
     pub fn apply_input(&mut self, value: Option<&str>) -> Result<(), &'static str> {
         match (self, value) {
-            (BranchOp::Create { name, .. } | BranchOp::Publish { name, .. }, Some(value)) => {
-                value.clone_into(name)
-            }
+            (BranchOp::Create { name, .. }, Some(value)) => value.clone_into(name),
             (BranchOp::Checkout { local, .. }, Some(value)) if local.to_string_lossy() != value => {
                 *local = value.into()
             }
@@ -211,8 +204,7 @@ impl BranchOp {
                 "Fetched from {}",
                 remote.as_deref().unwrap_or("all configured remotes")
             ),
-            Self::Publish { remote, name, .. } => format!("Published {remote}/{name}"),
-            Self::Create { name, .. } => format!("Created {name}"),
+            Self::Create { name, .. } => format!("Created and checked out {name}"),
             Self::Checkout { local, .. } => {
                 format!("Checked out {}", local.to_string_lossy())
             }
@@ -257,9 +249,7 @@ impl BranchOp {
             Self::Push(_) => "Push branch",
             Self::Pull(_) => "Pull with rebase",
             Self::Fetch(_) => "Fetch branches",
-            Self::Publish { .. } => "Create branch on remote",
-            Self::Create { unborn: true, .. } => "Create and check out first branch",
-            Self::Create { .. } => "Create local branch",
+            Self::Create { .. } => "Create branch",
             Self::Checkout { .. } => "Check out branch",
             Self::Integrate(op) => op.title(),
             Self::RebaseStep(action, _) => action.title(),
@@ -279,13 +269,11 @@ impl BranchOp {
                 "Fetch from {}",
                 remote.as_deref().unwrap_or("all configured remotes")
             ),
-            Self::Publish { base, remote, .. } => format!(
-                "Create on {remote} from {}",
-                base.as_ref().map_or_else(|| "HEAD".into(), Branch::display)
-            ),
-            Self::Create { unborn: true, .. } => "Name the branch for the first commit".into(),
+            Self::Create { unborn: true, .. } => {
+                "Check out a new local branch for the first commit.".into()
+            }
             Self::Create { base, .. } => format!(
-                "Start from {}",
+                "Check out a new local branch starting from {}.",
                 base.as_ref().map_or_else(|| "HEAD".into(), Branch::display)
             ),
             Self::Checkout { branch, .. } if branch.remote.is_some() => {
@@ -319,33 +307,19 @@ impl BranchOp {
                 run_write(cmd)?;
                 Ok(None)
             }
-            Self::Publish { base, remote, name } => {
-                valid_name(repo, name.as_ref())?;
-                let src = base.as_ref().map_or("HEAD", |b| b.oid.as_str());
-                let target = format!("refs/heads/{name}");
-                let mut cmd = repo.cmd(&["push", "--no-follow-tags"]);
-                cmd.arg(format!("--force-with-lease={target}:"))
-                    .arg("--")
-                    .arg(remote)
-                    .arg(format!("{src}:{target}"));
-                run_write(cmd)?;
-                Ok(Some((Some(remote.clone()), name.into())))
-            }
             Self::Create { base, name, unborn } => {
                 valid_name(repo, name.as_ref())?;
+                let mut cmd = repo.cmd(&["switch", "--no-track", "-c"]);
+                cmd.arg(name);
                 if *unborn {
                     ensure!(
                         checked(repo.cmd(&["rev-parse", "--revs-only", "HEAD"]))?.is_empty(),
-                        "HEAD now has a commit. Reopen Create local branch to choose its starting point."
+                        "HEAD now has a commit. Reopen Create branch to choose its starting point."
                     );
-                    let mut cmd = repo.cmd(&["switch", "-c"]);
-                    cmd.arg(name);
-                    run_write(cmd)?;
-                    return Ok(Some((None, name.into())));
+                } else {
+                    cmd.arg("--")
+                        .arg(base.as_ref().map_or("HEAD", |b| b.oid.as_str()));
                 }
-                let mut cmd = repo.cmd(&["branch", "--no-track", "--"]);
-                cmd.arg(name)
-                    .arg(base.as_ref().map_or("HEAD", |b| b.oid.as_str()));
                 run_write(cmd)?;
                 Ok(Some((None, name.into())))
             }

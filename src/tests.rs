@@ -502,20 +502,13 @@ fn branch_tab_create_checkout_delete_and_header() {
     type_in(&mut app, "topic/ui");
     apply_branch(&mut app);
     until(&mut app, &rx, |a| {
-        a.branches
-            .branch()
-            .is_some_and(|b| b.display() == "topic/ui")
-    });
-    assert_eq!(f.git(&["branch", "--show-current"]), "main");
-    key(&mut app, Enter);
-    key(&mut app, Enter);
-    apply_branch(&mut app);
-    until(&mut app, &rx, |a| {
         a.changes
             .status
             .as_ref()
             .is_some_and(|s| s.branch == "topic/ui")
-            && a.branches.branch().is_some_and(|b| b.current)
+            && a.branches
+                .branch()
+                .is_some_and(|b| b.current && b.name == "topic/ui")
     });
     assert!(
         screen(&app, 48)
@@ -727,7 +720,7 @@ fn branch_creation_before_first_commit_preserves_the_index() {
     });
     key(&mut app, Char('n'));
     type_in(&mut app, "first");
-    assert!(screen(&app, 100).contains("Create and check out first branch"));
+    assert!(screen(&app, 100).contains("for the first commit"));
     apply_branch(&mut app);
     until(&mut app, &rx, |a| {
         a.changes
@@ -767,52 +760,76 @@ fn declined_branch_operations_leave_worktree_and_refs_intact() {
         fs::read_to_string(f.root().join("shared")).unwrap(),
         "uncommitted\n"
     );
+    let create = BranchOp::Create {
+        base: Some(feature.clone()),
+        name: "from-feature".into(),
+        unborn: false,
+    };
+    assert!(create.run(&repo).is_err());
+    assert!(f.git(&["branch", "--list", "from-feature"]).is_empty());
     assert!(BranchOp::Remove(feature.clone()).run(&repo).is_err());
     assert_eq!(f.git(&["rev-parse", "refs/heads/feature"]), feature.oid);
     assert_eq!(f.git(&["branch", "--show-current"]), "main");
 }
 
 #[test]
-fn create_remote_branch_from_selection_without_overwriting_an_existing_tip() {
+fn create_branch_from_a_remote_tip_and_publish_it_on_first_push() {
     use crate::app::Action;
+    use KeyCode::*;
     let f = Fixture::new();
     f.write("file", "base\n");
-    let old = f.commit_all("Base");
+    let base = f.commit_all("Base");
     let storage = tempdir().unwrap();
     f.git(&["init", "--bare", "-q", storage.path().to_str().unwrap()]);
-    f.git(&[
-        "remote",
-        "add",
-        "upstream",
-        storage.path().to_str().unwrap(),
-    ]);
+    f.git(&["remote", "add", "team", storage.path().to_str().unwrap()]);
+    f.git(&["push", "team", "main:seed"]);
+    f.write("file", "advanced\n");
+    f.commit_all("Advance main");
+
     let (mut app, rx) = f.app();
-    key(&mut app, KeyCode::BackTab);
+    key(&mut app, BackTab);
     until(&mut app, &rx, |a| a.branches.data.is_some());
-    choose_action(
-        &mut app,
-        |a| matches!(a,Action::Branch(BranchOp::Publish { remote: r, .. }) if r=="upstream"),
-    );
-    assert!(screen(&app, 100).contains("Create on upstream from main"));
+    key(&mut app, Char('s'));
+    type_in(&mut app, "team/seed");
+    key(&mut app, Enter);
+    choose_action(&mut app, |a| {
+        matches!(a, Action::Branch(BranchOp::Create { .. }))
+    });
+    assert!(screen(&app, 120).contains("starting from team/seed"));
     type_in(&mut app, "release/test");
     apply_branch(&mut app);
-    until(&mut app, &rx, |a| {
-        a.branches
-            .branch()
-            .is_some_and(|b| b.display() == "upstream/release/test")
-    });
-    assert_eq!(f.git(&["branch", "--show-current"]), "main");
-    f.write("file", "new\n");
-    f.commit_all("Advance local branch");
-    let op = BranchOp::Publish {
-        base: None,
-        remote: "upstream".into(),
-        name: "release/test".into(),
-    };
-    assert!(op.run(&app.repo).is_err());
+    assert_eq!(f.git(&["branch", "--show-current"]), "release/test");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), base);
     assert!(
-        f.git(&["ls-remote", "--heads", "upstream", "release/test"])
-            .starts_with(&old)
+        f.git(&[
+            "for-each-ref",
+            "--format=%(upstream)",
+            "refs/heads/release/test"
+        ])
+        .is_empty()
+    );
+    assert!(
+        f.git(&["ls-remote", "--heads", "team", "release/test"])
+            .is_empty()
+    );
+
+    key(&mut app, Tab);
+    until(&mut app, &rx, |a| {
+        a.changes
+            .outgoing
+            .as_ref()
+            .is_some_and(|o| o.target.is_some())
+    });
+    key(&mut app, Char('p'));
+    assert!(screen(&app, 120).contains("team/release/test"));
+    apply_branch(&mut app);
+    assert_eq!(
+        f.git(&["rev-parse", "--abbrev-ref", "@{u}"]),
+        "team/release/test"
+    );
+    assert_eq!(
+        f.git(&["ls-remote", "--heads", "team", "release/test"]),
+        format!("{base}\trefs/heads/release/test")
     );
 }
 

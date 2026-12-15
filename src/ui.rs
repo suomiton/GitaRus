@@ -171,7 +171,9 @@ fn header_bar(f: &mut Frame, header: Rect, bar: Rect, app: &App) {
 }
 
 fn view_body(f: &mut Frame, body: Rect, app: &App) {
-    if app.view == View::Branches {
+    if app.view == View::History {
+        history_body(f, body, app);
+    } else if app.view == View::Branches {
         branch_list(f, body, app);
     } else if !panes_side_by_side(body.width) {
         if app.focus == Focus::Preview {
@@ -180,18 +182,50 @@ fn view_body(f: &mut Frame, body: Rect, app: &App) {
             listing(f, body, app);
         }
     } else {
-        let left = if app.view == View::History { 57 } else { 35 };
         let [list, detail] =
-            Layout::horizontal([Constraint::Percentage(left), Constraint::Fill(1)]).areas(body);
+            Layout::horizontal([Constraint::Percentage(35), Constraint::Fill(1)]).areas(body);
         listing(f, list, app);
         preview(f, detail, app);
     }
 }
 
+fn history_body(f: &mut Frame, body: Rect, app: &App) {
+    if !panes_side_by_side(body.width) {
+        match app.focus {
+            Focus::Branches => branch_list(f, body, app),
+            Focus::List => history_list(f, body, app, true),
+            Focus::Preview => preview(f, body, app),
+        }
+        return;
+    }
+    let remaining = if app.history.branches_visible {
+        let [tree, rest] = Layout::horizontal([
+            Constraint::Length((body.width / 4).min(36)),
+            Constraint::Fill(1),
+        ])
+        .areas(body);
+        branch_list(f, tree, app);
+        rest
+    } else {
+        body
+    };
+    let graph = if app.history.details_visible {
+        let [graph, details] =
+            Layout::horizontal([Constraint::Percentage(57), Constraint::Fill(1)]).areas(remaining);
+        preview(f, details, app);
+        graph
+    } else {
+        remaining
+    };
+    history_list(f, graph, app, app.focus == Focus::List);
+}
+
 fn navigation_hints(app: &App) -> &'static str {
     match (app.focus, app.view) {
+        (Focus::Branches, _) => "g go to tip   Enter actions   ↑↓ select   ←→ folders",
         (Focus::Preview, View::History) => "Enter files   ↑↓ scroll   Esc list",
         (Focus::Preview, _) => "Esc list   ↑↓ scroll   Shift+←→ pan",
+        (Focus::List, View::History) if app.history.details_visible => "Enter details   ↑↓ commits",
         (Focus::List, View::History) if app.history.results.is_some() => {
             "Enter files   ↑↓ results   Esc graph"
         }
@@ -237,7 +271,7 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
             " Esc cancel".into()
         }
         Some(Popup::BranchAction(_)) => " Enter confirm   Esc cancel".to_owned(),
-        None if matches!(app.view, View::Branches | View::Changes)
+        None if matches!(app.focused_view(), View::Branches | View::Changes)
             && let Some(rebase) = app
                 .changes
                 .status
@@ -249,7 +283,7 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
                 rebase.progress()
             )
         }
-        None if matches!(app.view, View::Branches | View::Changes)
+        None if matches!(app.focused_view(), View::Branches | View::Changes)
             && app
                 .changes
                 .status
@@ -258,7 +292,7 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         {
             format!(" Merge in progress   F1 merge actions   Tab views{edit_hint}")
         }
-        None if matches!(app.view, View::Changes | View::Branches)
+        None if matches!(app.focused_view(), View::Changes | View::Branches)
             && let Some(name) = app.changes.status.as_ref().and_then(|s| s.operation_name()) =>
         {
             format!(" {name} in progress   F1 recovery actions   Tab views{edit_hint}")
@@ -268,6 +302,20 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
                 " Space stage/unstage   x mark   e edit   c commit   p push   s pull --rebase\n Tab views   F1 actions   v console   {hints}"
             )
         }
+        None if app.view == View::History
+            && app.notice.is_none()
+            && !panes_side_by_side(footer.width) =>
+        {
+            let action = if app.focus == Focus::Branches {
+                "g tip"
+            } else {
+                "F1 actions"
+            };
+            format!(" 1 branches   2 graph   3 details   {action}")
+        }
+        None if app.view == View::History && app.notice.is_none() => format!(
+            " {hints}   b branches   d details   1/2/3 focus   F1 actions   s search   Tab views"
+        ),
         None => app.notice.as_ref().map_or_else(
             || format!(" Tab views   F1 actions   v console{search_hint}   {hints}"),
             |message| format!(" {message}"),
@@ -295,7 +343,7 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
         Some(Popup::Actions(actions, i)) => {
             let outer = centered(body, 56, actions.len() as u16 + 2);
             f.render_widget(Clear, outer);
-            let title = if app.view == View::Branches {
+            let title = if app.focused_view() == View::Branches {
                 app.branches.branch().map_or_else(
                     || "Branch actions".into(),
                     |b| format!("Actions · {}", b.display()),
@@ -452,7 +500,12 @@ impl LiveConsole {
 
 fn branch_list(f: &mut Frame, area: Rect, app: &App) {
     let list = &app.branches;
-    let inner = content(f, area, "Branches", true);
+    let title = if app.view == View::History {
+        "Branches · 1"
+    } else {
+        "Branches"
+    };
+    let inner = content(f, area, title, app.focused_view() == View::Branches);
     if let Some(e) = &list.error {
         return note(f, inner, e, RED);
     }
@@ -483,7 +536,7 @@ fn branch_list(f: &mut Frame, area: Rect, app: &App) {
         rows,
         list.rows.len(),
         list.selected,
-        true,
+        app.focused_view() == View::Branches,
         |i| match &list.rows[i] {
             BranchRow::Folder {
                 key: (remote, path),
@@ -834,7 +887,7 @@ fn history_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
     } else {
         "History · HEAD".into()
     };
-    let inner = content(f, area, &title, focused);
+    let inner = content(f, area, &format!("{title} · 2"), focused);
     if let Some(err) = &hist.error {
         return note(f, inner, err, RED);
     }
@@ -904,7 +957,7 @@ fn files_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
 fn preview(f: &mut Frame, area: Rect, app: &App) {
     let focus = app.focus == Focus::Preview;
     if app.view == View::History {
-        let inner = content(f, area, "Commit", focus);
+        let inner = content(f, area, "Commit details · 3", focus);
         if let Some(e) = &app.history.detail_error {
             return note(f, inner, e, RED);
         }

@@ -17,14 +17,11 @@ fn apply_change(app: &mut App) {
 }
 
 fn shift(app: &mut App, kind: KeyEventKind) {
-    app.key(
-        KeyEvent::new_with_kind(
-            Modifier(ModifierKeyCode::LeftShift),
-            KeyModifiers::SHIFT,
-            kind,
-        ),
-        true,
-    );
+    app.key(KeyEvent::new_with_kind(
+        Modifier(ModifierKeyCode::LeftShift),
+        KeyModifiers::SHIFT,
+        kind,
+    ));
 }
 
 #[test]
@@ -486,7 +483,7 @@ fn push_requires_a_loaded_target_and_unmodified_shortcut() {
     until(&mut app, &rx, |a| a.changes.outgoing.is_some());
     for modifier in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
         for c in ['p', 's', 'x', 'q', ' '] {
-            app.key(KeyEvent::new(Char(c), modifier), true);
+            app.key(KeyEvent::new(Char(c), modifier));
             assert!(
                 app.popup.is_none()
                     && !app.quit

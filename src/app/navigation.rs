@@ -23,16 +23,19 @@ impl App {
             (Focus::List, View::History) if self.history.results.is_some() => {
                 self.act(Action::ClearSearch)
             }
-            (Focus::List, View::Branches) if !self.branches.filter.value.is_empty() => {
+            _ if self.focused_view() == View::Branches
+                && !self.branches.filter.value.is_empty() =>
+            {
                 self.branches.filter = Default::default();
                 self.branches.filter_changed();
             }
             (Focus::List, View::Branches) => self.branches.parent(),
+            (Focus::Branches, _) => self.focus = Focus::List,
             (Focus::List, _) => {}
         }
     }
     fn has_selection(&self) -> bool {
-        match self.view {
+        match self.focused_view() {
             View::Changes => self.changes.selected().is_some(),
             View::History => self.history.active().selected().is_some(),
             View::Files => self.current_file().is_some(),
@@ -57,9 +60,13 @@ impl App {
         if !self.has_selection() {
             return;
         }
-        if self.view == View::Branches {
+        if self.focused_view() == View::Branches {
             self.popup = Some(Popup::Actions(self.actions(), 0));
         } else if self.view == View::History {
+            if self.focus == Focus::List && self.history.details_visible {
+                self.focus = Focus::Preview;
+                return;
+            }
             self.show(View::Files);
             if self
                 .history
@@ -84,7 +91,7 @@ impl App {
             self.preview.scroll = shifted(self.preview.scroll, delta, count);
             return;
         }
-        match self.view {
+        match self.focused_view() {
             View::Branches => self.branches.move_by(delta),
             View::History => {
                 let index = self.history.active().index;
@@ -93,8 +100,10 @@ impl App {
                     self.history.detail = None;
                     self.history.detail_error = None;
                     self.history.detail_task.invalidate();
-                    self.history.detail_due =
-                        Some(std::time::Instant::now() + std::time::Duration::from_millis(75));
+                    if self.history.details_visible {
+                        self.history.detail_due =
+                            Some(std::time::Instant::now() + std::time::Duration::from_millis(75));
+                    }
                 }
             }
             View::Changes | View::Files => {
@@ -123,7 +132,7 @@ impl App {
             }
         }
     }
-    pub fn key(&mut self, key: KeyEvent, panes_side_by_side: bool) {
+    pub fn key(&mut self, key: KeyEvent) {
         use KeyCode::*;
         if let Modifier(m @ (ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift)) = key.code {
             match key.kind {
@@ -178,19 +187,37 @@ impl App {
         if matches!(key.code, Char(_)) && !key.modifiers.is_empty() {
             return;
         }
-        self.browse_key(key, panes_side_by_side);
+        self.browse_key(key);
     }
-    fn browse_key(&mut self, key: KeyEvent, panes_side_by_side: bool) {
+    fn shortcut(&self, code: KeyCode) -> Option<Action> {
+        use KeyCode::Char;
+        if self.view == View::History {
+            match code {
+                Char('1') => return Some(Action::FocusPane(Focus::Branches)),
+                Char('2') => return Some(Action::FocusPane(Focus::List)),
+                Char('3') => return Some(Action::FocusPane(Focus::Preview)),
+                Char('b') => return Some(Action::ToggleBranches),
+                Char('d') => return Some(Action::ToggleDetails),
+                Char('g') if self.focused_view() == View::Branches => {
+                    return self.branches.tip_action();
+                }
+                _ => {}
+            }
+        }
+        match self.focused_view() {
+            View::Branches => self.branches.shortcut(code, self.changes.status.as_ref()),
+            View::Changes => ChangesState::shortcut(code),
+            View::History | View::Files => HistoryState::shortcut(code),
+        }
+    }
+
+    fn browse_key(&mut self, key: KeyEvent) {
         use KeyCode::*;
         self.notice = None;
-        let shortcut = match self.view {
-            View::Changes => ChangesState::shortcut(key.code),
-            View::History | View::Files => HistoryState::shortcut(key.code),
-            View::Branches => self
-                .branches
-                .shortcut(key.code, self.changes.status.as_ref()),
-        };
-        if let Some(action) = shortcut {
+        if self.cancel_locating() && key.code == Esc {
+            return;
+        }
+        if let Some(action) = self.shortcut(key.code) {
             return self.act(action);
         }
         match key.code {
@@ -233,10 +260,10 @@ impl App {
             F(1) => self.popup = Some(Popup::Actions(self.actions(), 0)),
             Char('q') => self.quit = true,
             Esc => self.back(),
-            Left if self.view == View::Branches && self.branches.error.is_none() => {
+            Left if self.focused_view() == View::Branches => {
                 self.branches.collapse_or_parent();
             }
-            Right if self.view == View::Branches && self.branches.error.is_none() => {
+            Right if self.focused_view() == View::Branches => {
                 self.branches.set_folder_expanded(true);
             }
             Left | Right
@@ -246,10 +273,6 @@ impl App {
                     .preview
                     .pan
                     .saturating_add_signed(if key.code == Right { 8 } else { -8 });
-            }
-            Left if panes_side_by_side => self.focus = Focus::List,
-            Right if panes_side_by_side && self.view != View::Branches && self.has_selection() => {
-                self.focus = Focus::Preview
             }
             Enter => self.open(),
             Up => self.move_by(-1),

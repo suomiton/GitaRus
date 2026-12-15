@@ -17,7 +17,10 @@ pub enum Action {
     Branch(BranchOp),
     FindBranch,
     Scope,
-    Metadata,
+    ToggleBranches,
+    ToggleDetails,
+    FocusPane(Focus),
+    BranchTip { name: String, oid: String },
     Parent(usize, String),
     More,
     Refresh,
@@ -45,7 +48,9 @@ impl Action {
             Self::Pull => "Pull with rebase  ·  s".into(),
             Self::Outgoing => "View unpushed commits…".into(),
             Self::Search => "Search history…".into(),
-            Self::Branch(BranchOp::Fetch(_)) if app.view.is_history() => {
+            Self::Branch(BranchOp::Fetch(None))
+                if app.view.is_history() && app.focused_view() != View::Branches =>
+            {
                 "Fetch all remotes…".into()
             }
             Self::Branch(BranchOp::Integrate(op)) => format!("{}…", op.description()),
@@ -58,7 +63,26 @@ impl Action {
                 "Show all branches"
             }
             .into(),
-            Self::Metadata => "Read commit metadata".into(),
+            Self::ToggleBranches => format!(
+                "{} branch panel  ·  b",
+                if app.history.branches_visible {
+                    "Hide"
+                } else {
+                    "Show"
+                }
+            ),
+            Self::ToggleDetails => format!(
+                "{} commit details  ·  d",
+                if app.history.details_visible {
+                    "Hide"
+                } else {
+                    "Show"
+                }
+            ),
+            Self::FocusPane(Focus::Branches) => "Focus branches  ·  1".into(),
+            Self::FocusPane(Focus::List) => "Focus history graph  ·  2".into(),
+            Self::FocusPane(Focus::Preview) => "Focus commit details  ·  3".into(),
+            Self::BranchTip { name, .. } => format!("Show {name} in history  ·  g"),
             Self::Parent(i, hash) => format!("Compare with parent {} · {:.10}", i + 1, hash),
             Self::More => "Load more of this patch".into(),
             Self::Refresh => "Refresh repository".into(),
@@ -71,15 +95,30 @@ impl App {
     pub fn actions(&self) -> Vec<Action> {
         let mut actions = Vec::new();
         let status = self.changes.status.as_ref();
-        if matches!(self.view, View::Changes | View::Branches)
+        if matches!(self.focused_view(), View::Changes | View::Branches)
             && let Some(status) = status
         {
             recovery_actions(status, &mut actions);
         }
-        match self.view {
+        match self.focused_view() {
+            View::Branches => {
+                if self.view == View::History
+                    && let Some(tip) = self.branches.tip_action()
+                {
+                    actions.push(tip);
+                }
+                self.branches.actions(status, &mut actions);
+            }
             View::Changes => self.changes.actions(&mut actions),
-            View::Branches => self.branches.actions(status, &mut actions),
             View::History | View::Files => self.history.actions(self.view, &mut actions),
+        }
+        if self.view == View::History {
+            actions.extend([Action::ToggleBranches, Action::ToggleDetails]);
+            if self.focused_view() == View::Branches {
+                actions.push(Action::FocusPane(Focus::List));
+            } else {
+                actions.push(Action::FocusPane(Focus::Branches));
+            }
         }
         if let Some(sync) = self.sync_action() {
             actions.push(sync);
@@ -97,7 +136,7 @@ impl App {
         let status = self.changes.status.as_ref()?;
         let target = self.changes.outgoing.as_ref()?.target.as_ref()?;
         let sync = crate::changes::BranchSync::review(status, target)?;
-        match self.view {
+        match self.focused_view() {
             View::Changes => {}
             View::Branches if self.branches.branch()?.reference == sync.local_ref() => {}
             _ => return None,
@@ -106,6 +145,15 @@ impl App {
     }
 
     fn branch_dialog(&mut self, operation: BranchOp) {
+        if let BranchOp::Integrate(op) = &operation {
+            let preview = op.clone();
+            self.integration_task.start(
+                &self.repo,
+                &self.tx,
+                move |r, j| preview.preview(&r, j),
+                Msg::IntegrationPreview,
+            );
+        }
         self.popup = Some(Popup::BranchAction(BranchDialog::new(operation)));
     }
     pub(super) fn act(&mut self, action: Action) {
@@ -168,18 +216,7 @@ impl App {
                     previous: self.branches.filter.value.clone(),
                 });
             }
-            Action::Branch(operation) => {
-                if let BranchOp::Integrate(op) = &operation {
-                    let preview = op.clone();
-                    self.integration_task.start(
-                        &self.repo,
-                        &self.tx,
-                        move |r, j| preview.preview(&r, j),
-                        Msg::IntegrationPreview,
-                    );
-                }
-                self.branch_dialog(operation);
-            }
+            Action::Branch(operation) => self.branch_dialog(operation),
             Action::Search => self.popup = Some(Popup::Search(Form::new())),
             Action::ClearSearch => {
                 self.history.results = None;
@@ -191,9 +228,12 @@ impl App {
                 self.history.graph = self.new_history(None);
                 self.show(View::History);
             }
-            Action::Metadata => {
-                self.focus = Focus::Preview;
-            }
+            Action::FocusPane(Focus::List) => self.focus = Focus::List,
+            Action::FocusPane(Focus::Branches) => self.set_branch_panel(true),
+            Action::FocusPane(Focus::Preview) => self.set_detail_panel(true),
+            Action::ToggleBranches => self.set_branch_panel(!self.history.branches_visible),
+            Action::ToggleDetails => self.set_detail_panel(!self.history.details_visible),
+            Action::BranchTip { name, oid } => self.locate_branch_tip(name, oid),
             Action::Parent(i, hash) => {
                 if self.history.detail.as_ref().and_then(|d| d.parents.get(i)) != Some(&hash) {
                     return;
@@ -244,6 +284,14 @@ fn recovery_actions(status: &Status, actions: &mut Vec<Action>) {
 }
 
 impl BranchList {
+    pub(super) fn tip_action(&self) -> Option<Action> {
+        let branch = self.branch()?;
+        Some(Action::BranchTip {
+            name: branch.display(),
+            oid: branch.oid.clone(),
+        })
+    }
+
     pub(super) fn actions(&self, status: Option<&Status>, actions: &mut Vec<Action>) {
         let selected = self.branch();
         let switchable = selected.filter(|b| !b.current);

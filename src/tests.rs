@@ -67,10 +67,7 @@ fn until(app: &mut App, rx: &Receiver<Msg>, ready: impl Fn(&App) -> bool) {
     }
 }
 fn key(app: &mut App, code: KeyCode) {
-    app.key(
-        KeyEvent::new(code, KeyModifiers::NONE),
-        ui::panes_side_by_side(120),
-    );
+    app.key(KeyEvent::new(code, KeyModifiers::NONE));
 }
 fn screen(app: &App, width: u16) -> String {
     let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
@@ -139,17 +136,20 @@ fn nested_launch_and_partially_staged_literal_path() {
     key(&mut app, Down);
     until(&mut app, &rx, |a| a.preview.patch.is_some());
     assert!(screen(&app, 120).contains("+working copy"));
-    app.key(KeyEvent::from(Right), ui::panes_side_by_side(48));
+    app.key(KeyEvent::from(Right));
     assert!(app.view == View::Changes && app.focus == Focus::List);
     key(&mut app, Enter);
     assert!(screen(&app, 48).contains("+working copy"));
-    app.key(KeyEvent::from(Left), ui::panes_side_by_side(48));
+    app.key(KeyEvent::from(Left));
     assert!(app.focus == Focus::Preview);
     key(&mut app, Esc);
     assert!(app.focus == Focus::List);
     key(&mut app, Right);
-    assert!(app.focus == Focus::Preview);
+    assert!(app.focus == Focus::List);
+    key(&mut app, Enter);
     key(&mut app, Left);
+    assert!(app.focus == Focus::Preview);
+    key(&mut app, Esc);
     assert!(app.view == View::Changes && app.focus == Focus::List);
     assert!(
         app.changes
@@ -270,6 +270,8 @@ fn review_merge_parents_and_return_from_search_with_escape() {
             .any(|r| r.lane.contains('\\'))
     );
     key(&mut app, Right);
+    assert!(app.focus == Focus::List);
+    key(&mut app, Enter);
     assert!(app.view == View::History && app.focus == Focus::Preview);
     key(&mut app, Right);
     assert!(app.view == View::History && app.focus == Focus::Preview);
@@ -305,12 +307,15 @@ fn review_merge_parents_and_return_from_search_with_escape() {
     }
     assert_eq!(app.history.active().selected().unwrap().id, edited);
     key(&mut app, Enter);
+    key(&mut app, Enter);
     until(&mut app, &rx, |a| a.preview.patch.is_some());
     assert_eq!(app.current_file().unwrap().path, Path::new("settings"));
     let patch = app.preview.patch.as_ref().unwrap();
     assert!(patch.lines[patch.match_line].starts_with("@@"));
     assert!(screen(&app, 120).contains("+timeout = 30"));
     key(&mut app, Left);
+    assert!(app.focus == Focus::Preview);
+    key(&mut app, Esc);
     assert!(app.view == View::Files && app.focus == Focus::List);
     key(&mut app, Esc);
     key(&mut app, Left);
@@ -370,6 +375,7 @@ fn paged_history_and_search_beyond_first_page() {
     let f = Fixture::new();
     f.write("old", "historical-marker\n");
     let first = f.commit_all("Oldest change");
+    f.git(&["branch", "old-tip", &first]);
     let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
     let mut parent = first.clone();
     for i in 0..100 {
@@ -401,6 +407,24 @@ fn paged_history_and_search_beyond_first_page() {
     }
     until(&mut app, &rx, |a| a.history.active().done);
     assert_eq!(app.history.active().rows.len(), 101);
+    choose_action(&mut app, |a| matches!(a, crate::app::Action::Refresh));
+    until(&mut app, &rx, |a| {
+        a.history.graph.selected().is_some() && a.branches.data.is_some()
+    });
+    key(&mut app, Char('1'));
+    key(&mut app, Char('s'));
+    type_in(&mut app, "old-tip");
+    key(&mut app, Enter);
+    key(&mut app, Char('g'));
+    key(&mut app, Esc);
+    until(&mut app, &rx, |a| a.history.graph.selected().is_some());
+    assert_eq!(app.history.graph.selected().unwrap().id, parent);
+    key(&mut app, Char('1'));
+    key(&mut app, Char('g'));
+    until(&mut app, &rx, |a| {
+        a.history.detail.as_ref().is_some_and(|d| d.id == first)
+    });
+    assert_eq!(app.history.graph.selected().unwrap().id, first);
 }
 
 #[test]
@@ -834,6 +858,7 @@ fn create_branch_from_a_remote_tip_and_publish_it_on_first_push() {
 }
 
 mod changes;
+mod history_panes;
 
 mod console;
 
@@ -895,7 +920,7 @@ fn draft_vertical_navigation_and_quit_confirmation_preserve_unicode_text() {
     key(&mut app, Char('!'));
     key(&mut app, Down);
     key(&mut app, Char('?'));
-    app.key(KeyEvent::new(Char('c'), KeyModifiers::CONTROL), true);
+    app.key(KeyEvent::new(Char('c'), KeyModifiers::CONTROL));
     assert!(!app.quit && matches!(app.popup, Some(Popup::DiscardDraft { quit: true, .. })));
     key(&mut app, Esc);
     assert!(matches!(&app.popup, Some(Popup::Commit(d)) if d.message.value == "α🙂!ω\nxy?"));

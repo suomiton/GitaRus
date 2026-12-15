@@ -185,15 +185,14 @@ fn run() -> Result<()> {
         read_next.send(())?;
         while !app.quit {
             let mut offset = 0;
-            let frame = terminal.draw(|f| offset = ui::draw(f, &app))?;
+            terminal.draw(|f| offset = ui::draw(f, &app))?;
             app.console.offset = offset;
-            let split = ui::panes_side_by_side(frame.area.width);
             let first = app.next_message(&rx)?;
             for msg in std::iter::once(first).chain(rx.try_iter()).take(128) {
                 match msg {
                     Msg::Input(event) => {
                         match event? {
-                            Event::Key(key) => app.key(key, split),
+                            Event::Key(key) => app.key(key),
                             Event::Paste(value) => app.paste(&value),
                             Event::FocusGained
                                 if app.view == app::View::Changes && app.popup.is_none() =>

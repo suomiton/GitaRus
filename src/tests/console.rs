@@ -44,7 +44,7 @@ fn console_toggle_preserves_view_and_keeps_v_as_text_in_forms() {
     );
     assert!(app.console.open);
     key(&mut app, Esc);
-    app.key(KeyEvent::new(PageUp, KeyModifiers::SHIFT), true);
+    app.key(KeyEvent::new(PageUp, KeyModifiers::SHIFT));
     assert!(app.console.anchor.is_some());
     key(&mut app, End);
     assert!(app.console.anchor.is_none());

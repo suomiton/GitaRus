@@ -1,6 +1,6 @@
 use super::{
-    Action, BranchOp, Commit, HistoryState, Job, KeyCode, Msg, Repo, Row, Search, Sender, View,
-    mpsc, thread,
+    Action, BranchOp, Commit, Focus, HistoryState, Job, KeyCode, Msg, Repo, Row, Search, Sender,
+    View, mpsc, thread,
 };
 pub struct History {
     pub(super) id: u64,
@@ -12,6 +12,7 @@ pub struct History {
     pub waiting: bool,
     pub error: Option<String>,
     pub search: Option<Search>,
+    locating: Option<String>,
 }
 impl History {
     pub(super) fn start(
@@ -48,6 +49,7 @@ impl History {
             waiting: true,
             error: None,
             search,
+            locating: None,
         }
     }
     pub(super) fn more(&mut self) {
@@ -76,6 +78,13 @@ impl History {
     pub fn selected(&self) -> Option<&Commit> {
         self.rows.get(self.index)?.commit.as_ref()
     }
+
+    fn find_commit(&self, oid: &str, start: usize) -> Option<usize> {
+        self.rows[start..]
+            .iter()
+            .position(|row| row.commit.as_ref().is_some_and(|c| c.id == oid))
+            .map(|offset| start + offset)
+    }
 }
 impl Drop for History {
     fn drop(&mut self) {
@@ -98,7 +107,7 @@ impl HistoryState {
         }
         actions.extend([Action::Scope, Action::Branch(BranchOp::Fetch(None))]);
         if view == View::History && self.active().selected().is_some() {
-            actions.push(Action::Metadata);
+            actions.push(Action::FocusPane(Focus::Preview));
         }
         if view == View::Files
             && let Some(d) = &self.detail
@@ -119,6 +128,60 @@ impl HistoryState {
 }
 
 impl super::App {
+    pub(super) fn set_branch_panel(&mut self, visible: bool) {
+        if !visible {
+            self.history.branches_visible = false;
+            if self.focus == Focus::Branches {
+                self.focus = Focus::List;
+            }
+            return;
+        }
+        if !self.history.branches_visible {
+            self.history.branches_visible = true;
+            self.read_branches();
+        }
+        if self.focus != Focus::Branches {
+            self.focus = Focus::Branches;
+            self.read_status();
+            self.read_outgoing();
+        }
+    }
+
+    pub(super) fn set_detail_panel(&mut self, visible: bool) {
+        if self.history.details_visible != visible {
+            self.history.details_visible = visible;
+            self.read_detail();
+        }
+        if visible {
+            self.focus = Focus::Preview;
+        } else if self.focus == Focus::Preview {
+            self.focus = Focus::List;
+        }
+    }
+
+    pub(super) fn locate_branch_tip(&mut self, name: String, oid: String) {
+        self.focus = Focus::List;
+        self.history.results = None;
+        if let Some(index) = self.history.graph.find_commit(&oid, 0) {
+            self.history.graph.index = index;
+        } else {
+            // A freshly read branch can be outside HEAD or newer than the existing graph.
+            self.history.all = true;
+            self.history.graph = self.new_history(None);
+            self.history.graph.locating = Some(oid);
+            self.notice = Some(format!("Finding {name} in history…   Esc cancel"));
+        }
+        self.read_detail();
+    }
+
+    pub(super) fn cancel_locating(&mut self) -> bool {
+        if self.history.graph.locating.take().is_none() {
+            return false;
+        }
+        self.read_detail();
+        true
+    }
+
     pub(super) fn accept_page(&mut self, id: u64, result: super::Outcome<Vec<Row>>, done: bool) {
         let active = self.history.active().id == id;
         let hist = if self.history.graph.id == id {
@@ -129,6 +192,7 @@ impl super::App {
             return;
         };
         let first = hist.selected().is_none();
+        let start = hist.rows.len();
         hist.waiting = false;
         hist.done = done;
         match result {
@@ -144,9 +208,22 @@ impl super::App {
                 .iter()
                 .position(|r| r.commit.is_some())
                 .unwrap_or(0);
-            if active && self.view.is_history() {
-                self.read_detail();
+        }
+        let locating = hist.locating.is_some();
+        if let Some(oid) = &hist.locating {
+            if let Some(index) = hist.find_commit(oid, start) {
+                hist.index = index;
+                self.notice = None;
+            } else if !done {
+                hist.more();
+                return;
+            } else {
+                self.notice = Some("Branch tip is no longer in the graph. Refresh the repository to reread branches.".into());
             }
+            hist.locating = None;
+        }
+        if (first || locating) && active && self.view.is_history() {
+            self.read_detail();
         }
     }
 }

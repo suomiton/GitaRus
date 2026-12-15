@@ -29,8 +29,8 @@ Use the rounded panels, focused borders, restrained colors, and compact labels o
 | --- | --- |
 | Tab / Shift + Tab | Open the next or previous top-level view. In the search form, move between fields. |
 | ↑ / ↓ | Select a row or menu item. In a patch, scroll lines. |
-| → | In Branches, expand the selected folder. In other views, focus the preview when it is visible beside the list. |
-| ← | In Branches, collapse the selected folder or move to its parent. In other views, focus the list when it is visible beside the preview. |
+| → | Expand the selected folder in a branch tree. |
+| ← | Collapse the selected folder in a branch tree or move to its parent. |
 | Enter / Esc | Activate the selected item or return. In a text field, arrows edit or navigate the text and Esc returns to browsing. |
 | F1 | Open or close the Actions popup for the current view. |
 | v | Toggle a bordered, full-width Console output panel beneath the current view. It records repository-changing Git commands and their output. Shift + Page Up / Down scrolls its transcript and End resumes live output. |
@@ -58,6 +58,8 @@ Space updates the index for the highlighted file, or for the files marked with x
 Display unpushed commits above the files and use the local record of the push destination for the comparison. The p shortcut confirms the checked-out branch and its reviewed push destination. The s shortcut confirms the upstream and pulls with rebase with automatic stashing disabled. Git reports any untracked paths that would be overwritten.
 
 ## History and search
+
+Show optional branch and commit-details panels on either side of the graph. Use `b` and `d` to toggle them independently, and `1`, `2`, and `3` to reveal and focus branches, the graph, and details. In narrow terminals, display the focused pane. The History branch panel shares navigation, filtering, and actions with Branches. Press `g` on a branch to select its exact tip in the graph. Load more pages and include other refs as needed. This navigation leaves the checkout untouched.
 
 Draw branch and merge lanes beside commit subjects, with refs, author, and date. Start from the current HEAD and offer an all-branches view. Selecting a commit shows its full hash, parents, message, author, author date, committer, and commit date. Drill into its changed files, then its patch. Returning to the graph restores the selected commit.
 

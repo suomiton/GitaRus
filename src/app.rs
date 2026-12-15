@@ -98,6 +98,7 @@ impl View {
 pub enum Focus {
     List,
     Preview,
+    Branches,
 }
 
 pub enum Popup {
@@ -140,6 +141,8 @@ pub struct HistoryState {
     pub graph: History,
     pub results: Option<History>,
     pub all: bool,
+    pub branches_visible: bool,
+    pub details_visible: bool,
     generation: u64,
     pub detail: Option<Detail>,
     pub detail_error: Option<String>,
@@ -198,6 +201,8 @@ impl App {
                 graph,
                 generation: 1,
                 all: false,
+                branches_visible: true,
+                details_visible: true,
                 results: None,
                 detail: None,
                 detail_error: None,
@@ -230,6 +235,13 @@ impl App {
 
     pub fn current_file(&self) -> Option<&File> {
         self.files.entries.as_ref()?.get(self.files.index)
+    }
+    pub fn focused_view(&self) -> View {
+        if self.view == View::History && self.focus == Focus::Branches {
+            View::Branches
+        } else {
+            self.view
+        }
     }
     pub fn read_status(&mut self) {
         self.changes.status_error = None;
@@ -275,7 +287,9 @@ impl App {
         self.files.parent = 0;
         self.preview.scroll = 0;
         self.preview.pan = 0;
-        if let Some(commit) = self.history.active().selected() {
+        if self.view == View::History && !self.history.details_visible {
+            self.history.detail_task.invalidate();
+        } else if let Some(commit) = self.history.active().selected() {
             let id = commit.id.clone();
             self.history.detail_task.start(
                 &self.repo,
@@ -445,9 +459,7 @@ impl App {
             self.changes.marked.clear();
             self.notice = None;
         }
-        if self.history.detail_due.take().is_some() && view == View::Files {
-            self.read_detail();
-        }
+        self.history.detail_due = None;
         self.files.task.invalidate();
         self.preview.task.invalidate();
         self.view = view;
@@ -458,8 +470,18 @@ impl App {
                 self.read_outgoing();
                 self.read_patch(false);
             }
-            View::History => self.read_detail(),
-            View::Files => self.read_files(),
+            View::History => {
+                self.read_detail();
+                if self.history.branches_visible {
+                    self.read_branches();
+                }
+            }
+            View::Files => {
+                self.read_files();
+                if self.history.detail.is_none() {
+                    self.read_detail();
+                }
+            }
             View::Branches => {
                 self.read_branches();
                 self.read_status();
@@ -480,10 +502,14 @@ impl App {
         self.refresh_history();
         self.read_outgoing();
         self.read_status();
-        if self.view.is_history() {
+        if self.view == View::Files {
             self.show(View::History);
-        }
-        if self.view == View::Branches {
+        } else if self.view == View::History {
+            self.read_detail();
+            if self.history.branches_visible {
+                self.read_branches();
+            }
+        } else if self.view == View::Branches {
             self.read_branches();
         }
     }
@@ -491,7 +517,7 @@ impl App {
         match result {
             Ok(target) => {
                 let message = dialog.operation.success_message();
-                if self.view != View::Branches {
+                if self.focused_view() != View::Branches {
                     self.notice = Some(message);
                 } else {
                     self.branches.notice = Some(message);
@@ -525,7 +551,7 @@ impl App {
             }
             Some(Popup::BranchFilter { .. } | Popup::BranchAction(_) | Popup::Search(_)) => {
                 for c in value.chars().filter(|c| !c.is_control()) {
-                    self.key(KeyEvent::from(KeyCode::Char(c)), false);
+                    self.key(KeyEvent::from(KeyCode::Char(c)));
                 }
             }
             _ => {}

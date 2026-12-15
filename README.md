@@ -38,6 +38,10 @@ Press `s` in Changes to review the configured upstream, then `Enter` to pull wit
 
 **History** shows the branch and merge graph. Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. Choose **F1 → Fetch all remotes** to update remote-tracking branches and refresh the graph in its current scope. **Show all branches** includes local branches and fetched remote branches, including ones you’ve never checked out.
 
+Press `1` to focus the branch tree on the left, `2` for the graph, or `3` for commit details. Press `b` to hide or show the tree and `d` to hide or show details. The layout stays in place during the session. On a narrow terminal, the focused pane fills the screen.
+
+In the tree, use the arrows to navigate, `s` to filter, and `Enter` for branch actions. Press `g` on a local or remote branch to select its tip in the graph and move focus there. GitaRus leaves search results and opens the all-branches graph if the tip is outside the loaded rows. The checked-out branch stays in place.
+
 **Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. Date fields accept calendar dates such as `2026-03-15` and Git expressions such as `2 weeks ago`. Press `Enter` on any field to search. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
 
 ## See what Git is doing
@@ -67,10 +71,9 @@ Use ↑ and ↓ to move between visible rows. Press → to expand a folder or �
 | Key | Action |
 | --- | --- |
 | ↑ / ↓ | Select a row or scroll the focused preview |
-| → | Expand a folder in Branches, or focus the preview when visible beside the list |
-| Enter | Open the selected commit or file, or run the highlighted menu action |
-| ← | Collapse a folder or select its parent in Branches, or focus the list beside a preview |
-| Esc | Close a popup or go back one level |
+| → / ← in the branch tree | Expand a folder / collapse it or select its parent |
+| Enter | Focus details or a patch, open a commit’s files from details, or activate a menu action |
+| Esc | Return from the preview to the list, close a popup, or go back one level |
 | Tab / Shift + Tab | Cycle through Changes, History, and Branches |
 | F1 | Open or close the Actions popup |
 | v | Show or hide Console output |

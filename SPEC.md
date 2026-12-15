@@ -73,11 +73,13 @@ Keep the checked-out branch and its configured tracking remote in the header acr
 | --- | --- |
 | Create or switch branch | Create and check out a local branch from the selected commit. Publish it on the first confirmed push to the displayed destination. Check out remote branches through a local tracking branch. Surface Git’s explanation if local edits prevent the switch. |
 | Delete branch | Confirm the selected local or remote target. Use Git’s merged-branch check locally. On a remote, require the user to type the full remote/branch name and require its tip to match the selected remote-tracking commit. |
-| Fetch | Fetch the selected remote or all configured fetch targets. Refresh refs and the graph as results arrive. |
+| Refresh repository | Reread local status, history, and refs. |
+| Fetch branches | Download from the selected remote or all configured fetch targets. Update remote-tracking refs and refresh the graph. The checked-out branch stays in place. |
 | Merge | With `feature/login` checked out, label the action **Merge upstream/main into feature/login**. Preview incoming commits and fast-forward eligibility, then require a clean tracked working tree before running Git’s merge. |
 | Rebase | Label the same selection **Rebase feature/login onto upstream/main**. Preview the commits expected to replay and identify that replayed commits get new IDs. |
 | Pull | Preselect the configured upstream and pull strategy when available. Show the source and offer merge, rebase, or fast-forward only. A one-time source choice leaves tracking configuration intact. |
 | Push | Show local branch, destination remote, and destination branch. Honor the configured push destination, including when it differs from the pull source. A rejection stays visible with Git’s explanation. |
+| Sync branch | On the checked-out branch, confirm the pull source and push destination. Pull with rebase, then push after a successful pull. With no upstream, publish to the reviewed destination and set tracking. |
 
 If a branch has no upstream, open the source picker for pull. Offer **Set as upstream** as a separate action. A fork workflow must support fetching and rebasing onto `upstream/main`, then pushing the feature branch to `origin`.
 

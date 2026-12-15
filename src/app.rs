@@ -463,6 +463,7 @@ impl App {
             View::Branches => {
                 self.read_branches();
                 self.read_status();
+                self.read_outgoing();
             }
         }
     }

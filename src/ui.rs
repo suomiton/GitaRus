@@ -562,16 +562,26 @@ fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         return;
     }
-    let outer = centered(area, 76, if dialog.error.is_some() { 12 } else { 7 });
+    let width = area.width.min(76);
+    let description = Paragraph::new(dialog.operation.description())
+        .fg(FG)
+        .wrap(Wrap { trim: false });
+    let desc_rows = description
+        .line_count(width.saturating_sub(2))
+        .min(area.height as usize) as u16;
+    let field_rows = if dialog.input.is_some() { 2 } else { 0 };
+    let error_rows = if dialog.error.is_some() { 6 } else { 0 };
+    let height = desc_rows.saturating_add(2 + field_rows + error_rows);
+    let outer = centered(area, width, height.max(7));
     f.render_widget(Clear, outer);
     let inner = content(f, outer, &dialog.operation.title(), true);
     let [desc, field, error] = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Length(2),
+        Constraint::Length(desc_rows),
+        Constraint::Length(field_rows),
         Constraint::Fill(1),
     ])
     .areas(inner);
-    note(f, desc, &dialog.operation.description(), FG);
+    f.render_widget(description, desc);
     if let Some(value) = &dialog.input {
         let (left, right) = value.parts();
         note(f, field, &format!("Branch name  {left}▏{right}"), BLUE);

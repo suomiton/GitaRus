@@ -151,6 +151,7 @@ impl Repo {
 pub enum BranchOp {
     Push(crate::changes::PushTarget),
     Pull(crate::changes::PullSource),
+    Sync(crate::changes::BranchSync),
     Fetch(Option<String>),
     Create {
         base: Option<Branch>,
@@ -200,6 +201,7 @@ impl BranchOp {
         match self {
             Self::Push(target) => format!("Pushed to {}", target.display()),
             Self::Pull(_) => "Pulled with rebase".into(),
+            Self::Sync(sync) => sync.success_message(),
             Self::Fetch(remote) => format!(
                 "Fetched from {}",
                 remote.as_deref().unwrap_or("all configured remotes")
@@ -237,6 +239,7 @@ impl BranchOp {
             self,
             Self::Push(_)
                 | Self::Pull(_)
+                | Self::Sync(_)
                 | Self::Integrate(_)
                 | Self::RebaseStep(..)
                 | Self::Sequence(..)
@@ -248,6 +251,7 @@ impl BranchOp {
         match self {
             Self::Push(_) => "Push branch",
             Self::Pull(_) => "Pull with rebase",
+            Self::Sync(_) => "Sync branch",
             Self::Fetch(_) => "Fetch branches",
             Self::Create { .. } => "Create branch",
             Self::Checkout { .. } => "Check out branch",
@@ -265,8 +269,9 @@ impl BranchOp {
         match self {
             Self::Push(target) => target.description(),
             Self::Pull(source) => source.description(),
+            Self::Sync(sync) => sync.description(),
             Self::Fetch(remote) => format!(
-                "Fetch from {}",
+                "Fetch from {} to update the remote-tracking branches.",
                 remote.as_deref().unwrap_or("all configured remotes")
             ),
             Self::Create { unborn: true, .. } => {
@@ -297,6 +302,7 @@ impl BranchOp {
         match self {
             Self::Push(target) => target.push(repo).map(|()| None),
             Self::Pull(source) => source.pull(repo).map(|()| None),
+            Self::Sync(sync) => sync.run(repo).map(|()| None),
             Self::Fetch(remote) => {
                 let mut cmd = repo.cmd(&["fetch"]);
                 if let Some(name) = remote {

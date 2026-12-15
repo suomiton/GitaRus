@@ -93,6 +93,7 @@ pub struct PendingMerge {
 #[derive(Default)]
 pub struct Status {
     pub branch: String,
+    pub local_branch: Option<OsString>,
     pub remote: Option<String>,
     pub tracking: Option<String>,
     pub pull_source: Option<crate::changes::PullSource>,
@@ -131,8 +132,7 @@ impl Status {
     }
 }
 
-fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
-    let mut local_branch = None;
+fn parse_status(bytes: &[u8]) -> Result<Status> {
     let mut records = bytes.split(|&b| b == 0).filter(|r| !r.is_empty());
     let mut result = Status::default();
     let mut oid = String::new();
@@ -142,7 +142,7 @@ fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
         if let Some(name) = record.strip_prefix(b"# branch.head ") {
             result.branch = label(&string(name));
             if name != b"(detached)" {
-                local_branch = Some(path(name).into_os_string());
+                result.local_branch = Some(path(name).into_os_string());
             }
             continue;
         }
@@ -225,7 +225,7 @@ fn parse_status(bytes: &[u8]) -> Result<(Status, Option<OsString>)> {
     if result.branch == "(detached)" {
         result.branch = format!("detached {}", oid.chars().take(10).collect::<String>());
     }
-    Ok((result, local_branch))
+    Ok(result)
 }
 
 #[derive(Default, Clone, Debug)]
@@ -347,7 +347,7 @@ impl Repo {
     }
 
     pub fn status(&self, job: &Job) -> Result<Status> {
-        let (mut status, mut local_branch) = parse_status(&job.bytes(self.cmd(&[
+        let mut status = parse_status(&job.bytes(self.cmd(&[
             "status",
             "--porcelain=v2",
             "--branch",
@@ -361,11 +361,11 @@ impl Repo {
             .and_then(|r| r.local_branch())
         {
             status.branch = format!("{} (rebasing)", label(&branch.to_string_lossy()));
-            local_branch = Some(branch.to_owned());
+            status.local_branch = Some(branch.to_owned());
         }
-        if let Some(branch) = local_branch {
+        if let Some(branch) = &status.local_branch {
             let mut key = OsString::from("branch.");
-            key.push(&branch);
+            key.push(branch);
             key.push(".remote");
             let mut cmd = self.cmd(&["config", "--default", "", "--get"]);
             cmd.arg(key);
@@ -373,14 +373,14 @@ impl Repo {
             let name = crate::git::trim_lf(&name);
             if status.tracking.is_some() && !name.is_empty() {
                 let mut reference = OsString::from("refs/heads/");
-                reference.push(&branch);
+                reference.push(branch);
                 let mut query = self.cmd(&["for-each-ref", "--format=%(upstream:remoteref)"]);
                 query.arg(reference);
                 let upstream = job.bytes(query)?;
                 let upstream = crate::git::trim_lf(&upstream);
                 if !upstream.is_empty() {
                     status.pull_source = Some(crate::changes::PullSource {
-                        local: branch,
+                        local: branch.clone(),
                         remote: path(name).into(),
                         reference: path(upstream).into(),
                     });

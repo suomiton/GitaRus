@@ -81,6 +81,9 @@ impl App {
             View::Branches => self.branches.actions(status, &mut actions),
             View::History | View::Files => self.history.actions(self.view, &mut actions),
         }
+        if let Some(sync) = self.sync_action() {
+            actions.push(sync);
+        }
         if matches!(self.view, View::Changes | View::Files)
             && self.preview.patch.as_ref().is_some_and(|p| p.truncated)
         {
@@ -89,6 +92,19 @@ impl App {
         actions.extend([Action::Refresh, Action::Quit]);
         actions
     }
+
+    fn sync_action(&self) -> Option<Action> {
+        let status = self.changes.status.as_ref()?;
+        let target = self.changes.outgoing.as_ref()?.target.as_ref()?;
+        let sync = crate::changes::BranchSync::review(status, target)?;
+        match self.view {
+            View::Changes => {}
+            View::Branches if self.branches.branch()?.reference == sync.local_ref() => {}
+            _ => return None,
+        }
+        Some(Action::Branch(BranchOp::Sync(sync)))
+    }
+
     fn branch_dialog(&mut self, operation: BranchOp) {
         self.popup = Some(Popup::BranchAction(BranchDialog::new(operation)));
     }

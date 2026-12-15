@@ -101,6 +101,159 @@ fn remote(f: &Fixture, root: &Path, name: &str) {
     f.git(&["remote", "add", name, path.to_str().unwrap()]);
 }
 
+fn is_sync(action: &crate::app::Action) -> bool {
+    matches!(action, crate::app::Action::Branch(BranchOp::Sync(_)))
+}
+
+fn review_sync(app: &mut App, rx: &Receiver<Msg>) {
+    until(app, rx, |a| a.actions().iter().any(is_sync));
+    choose_action(app, is_sync);
+}
+
+fn write_commands(app: &App) -> Vec<String> {
+    app.repo
+        .console
+        .tail(None, 100)
+        .iter()
+        .filter(|row| row.kind == crate::console::Kind::Command)
+        .map(|row| row.text())
+        .collect()
+}
+
+#[test]
+fn sync_publishes_the_current_branch_on_its_first_sync() {
+    let f = Fixture::new();
+    f.write("base", "base");
+    let tip = f.commit_all("Base");
+    let storage = tempdir().unwrap();
+    remote(&f, storage.path(), "team");
+    f.git(&["push", "team", "main"]);
+    f.git(&["switch", "--no-track", "-c", "topic"]);
+
+    let (mut app, rx) = f.app();
+    key(&mut app, BackTab);
+    until(&mut app, &rx, |a| a.actions().iter().any(is_sync));
+    key(&mut app, Up);
+    assert!(!app.actions().iter().any(is_sync));
+    key(&mut app, Down);
+    key(&mut app, Enter);
+    assert!(matches!(&app.popup, Some(Popup::Actions(actions, _)) if actions.iter().any(is_sync)));
+    key(&mut app, Esc);
+    review_sync(&mut app, &rx);
+    assert!(screen(&app, 120).contains("team/topic and set it as the upstream"));
+    key(&mut app, Esc);
+    assert!(f.git(&["ls-remote", "--heads", "team", "topic"]).is_empty());
+    review_sync(&mut app, &rx);
+    apply_branch(&mut app);
+    assert!(app.popup.is_none());
+    assert_eq!(f.git(&["rev-parse", "--abbrev-ref", "@{u}"]), "team/topic");
+    assert_eq!(
+        f.git(&["ls-remote", "--heads", "team", "topic"]),
+        format!("{tip}\trefs/heads/topic")
+    );
+    let commands = write_commands(&app);
+    assert_eq!(commands.len(), 1);
+    assert!(commands[0].contains("push --no-follow-tags --set-upstream"));
+}
+
+fn diverged_fork(conflict: bool) -> (Fixture, TempDir, String) {
+    let f = Fixture::new();
+    let storage = tempdir().unwrap();
+    for name in ["team", "fork"] {
+        remote(&f, storage.path(), name);
+    }
+    f.write("base", "base\n");
+    f.commit_all("Base");
+    f.git(&["push", "-u", "team", "main:trunk"]);
+    f.git(&["push", "fork", "main:published"]);
+    f.git(&["switch", "-qc", "incoming"]);
+    f.write("base", "incoming\n");
+    let incoming = f.commit_all("Incoming");
+    f.git(&["push", "team", "HEAD:trunk"]);
+    f.git(&["switch", "-q", "main"]);
+    f.write(if conflict { "base" } else { "local" }, "local\n");
+    f.commit_all("Local");
+    f.git(&["config", "branch.main.pushRemote", "fork"]);
+    f.git(&[
+        "config",
+        "remote.fork.push",
+        "refs/heads/main:refs/heads/published",
+    ]);
+    (f, storage, incoming)
+}
+
+#[test]
+fn sync_reviews_both_destinations_then_rebases_and_pushes_to_the_fork() {
+    let (f, _storage, incoming) = diverged_fork(false);
+    let (mut app, rx) = f.app();
+    review_sync(&mut app, &rx);
+    let review = screen(&app, 34);
+    for name in ["refs/heads/trunk", "team", "fork/published"] {
+        assert!(review.contains(name), "{review}");
+    }
+    apply_branch(&mut app);
+    assert!(app.popup.is_none());
+    let tip = f.git(&["rev-parse", "HEAD"]);
+    assert_eq!(f.git(&["rev-parse", "HEAD^"]), incoming);
+    assert_eq!(
+        f.git(&["ls-remote", "fork", "refs/heads/published"]),
+        format!("{tip}\trefs/heads/published")
+    );
+    assert_eq!(f.git(&["rev-parse", "--abbrev-ref", "@{u}"]), "team/trunk");
+    let commands = write_commands(&app);
+    assert_eq!(commands.len(), 2);
+    assert!(commands[0].contains("pull --rebase") && commands[1].contains("push --no-follow-tags"));
+}
+
+#[test]
+fn sync_stops_before_pushing_if_the_pull_conflicts() {
+    let (f, _storage, _) = diverged_fork(true);
+    let (mut app, rx) = f.app();
+    review_sync(&mut app, &rx);
+    apply_branch(&mut app);
+    assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("Rebase paused")));
+    assert!(
+        app.repo
+            .status(&Job::default())
+            .unwrap()
+            .pending_rebase
+            .is_some()
+    );
+    let commands = write_commands(&app);
+    assert_eq!(commands.len(), 1);
+    assert!(commands[0].contains("pull --rebase"));
+}
+
+#[test]
+fn sync_rechecks_the_push_target_before_pulling_and_reports_a_rejected_push() {
+    let (f, _storage, incoming) = diverged_fork(false);
+    let (mut app, rx) = f.app();
+    review_sync(&mut app, &rx);
+    f.git(&[
+        "config",
+        "remote.fork.push",
+        "refs/heads/main:refs/heads/elsewhere",
+    ]);
+    apply_branch(&mut app);
+    assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("destination changed")));
+    assert!(write_commands(&app).is_empty());
+
+    // Publishing the pre-rebase tip makes a later push of the replayed commit non-fast-forward.
+    let original = f.git(&["rev-parse", "HEAD"]);
+    f.git(&["push", "fork", "main:elsewhere"]);
+    key(&mut app, Esc);
+    review_sync(&mut app, &rx);
+    apply_branch(&mut app);
+    assert!(
+        matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("Pull completed") && e.contains("rejected"))
+    );
+    assert_eq!(f.git(&["rev-parse", "HEAD^"]), incoming);
+    assert_eq!(
+        f.git(&["ls-remote", "fork", "refs/heads/elsewhere"]),
+        format!("{original}\trefs/heads/elsewhere")
+    );
+}
+
 #[test]
 fn first_push_then_pull_with_rebase_preserves_untracked_and_blocks_dirty_files() {
     let f = Fixture::new();

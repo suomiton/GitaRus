@@ -6,7 +6,11 @@ use std::thread;
 
 impl App {
     pub(super) fn read_outgoing(&mut self) {
-        let limit = self.changes.outgoing_limit;
+        let limit = if self.view == View::Branches {
+            0 // The branch action menu only needs the push destination.
+        } else {
+            self.changes.outgoing_limit
+        };
         self.changes.outgoing = None;
         self.changes.outgoing_error = None;
         self.changes.outgoing_task.start(

@@ -1,4 +1,4 @@
-use crate::git::{File, Repo, Side, label, path};
+use crate::git::{File, Repo, Side, Status, label, path};
 use crate::process::{Job, run_with_input, run_write};
 use anyhow::{Context, Result, ensure};
 use std::ffi::OsString;
@@ -76,12 +76,17 @@ impl PushTarget {
         )
     }
 
-    pub fn push(&self, repo: &Repo) -> Result<()> {
+    fn verify(&self, repo: &Repo) -> Result<()> {
         let current = repo.outgoing(&Job::default(), 0)?;
         ensure!(
             current.target.as_ref() == Some(self),
             "Push destination changed. Review Changes and try again."
         );
+        Ok(())
+    }
+
+    pub fn push(&self, repo: &Repo) -> Result<()> {
+        self.verify(repo)?;
         let mut cmd = repo.cmd(&["push", "--no-follow-tags"]);
         if self.set_upstream {
             cmd.arg("--set-upstream");
@@ -91,6 +96,79 @@ impl PushTarget {
         spec.push(&self.destination);
         cmd.arg("--").arg(&self.remote).arg(spec);
         run_write(cmd)
+    }
+}
+
+#[derive(Clone)]
+pub struct BranchSync {
+    pull: Option<PullSource>,
+    push: PushTarget,
+}
+
+impl BranchSync {
+    pub fn review(status: &Status, push: &PushTarget) -> Option<Self> {
+        let branch = status.local_branch.as_ref()?;
+        if status.operation_name().is_some()
+            || push.local.as_encoded_bytes().strip_prefix(b"refs/heads/")
+                != Some(branch.as_encoded_bytes())
+        {
+            return None;
+        }
+        match &status.pull_source {
+            Some(_) if !push.set_upstream => {}
+            None if push.set_upstream && status.tracking.is_none() => {}
+            _ => return None,
+        }
+        Some(Self {
+            pull: status.pull_source.clone(),
+            push: push.clone(),
+        })
+    }
+
+    pub fn local_ref(&self) -> &std::ffi::OsStr {
+        &self.push.local
+    }
+
+    pub fn description(&self) -> String {
+        let destination = self.push.display();
+        match &self.pull {
+            Some(source) => format!(
+                "Pull {} from {} and rebase {}.\nThen push to {destination}.",
+                source.reference.to_string_lossy(),
+                source.remote.to_string_lossy(),
+                source.local.to_string_lossy()
+            ),
+            None => format!(
+                "Publish {} to {destination} and set it as the upstream.",
+                self.push.local.to_string_lossy()
+            ),
+        }
+    }
+
+    pub fn success_message(&self) -> String {
+        format!(
+            "Synced {} to {}",
+            self.push.local.to_string_lossy(),
+            self.push.display()
+        )
+    }
+
+    pub fn run(&self, repo: &Repo) -> Result<()> {
+        if let Some(source) = &self.pull {
+            self.push.verify(repo)?;
+            source.pull(repo)?;
+            self.push
+                .push(repo)
+                .context("Pull completed, but the push failed")
+        } else {
+            let status = repo.status(&Job::default())?;
+            status.require_idle()?;
+            ensure!(
+                status.tracking.is_none() && status.pull_source.is_none(),
+                "The upstream changed. Review Sync branch again."
+            );
+            self.push.push(repo)
+        }
     }
 }
 

@@ -52,7 +52,7 @@ The **Branches** tab shows local branches and each remote in separate trees. It 
 
 Use ↑ and ↓ to move between visible rows. Press → to expand a folder or ← to collapse it. On a branch or a closed folder, ← selects its parent. Press `Enter` on a branch to open its actions. Press `s` to search full branch names, including names such as `upstream/feature/ui/buttons`. Search opens matching paths. Press `Enter` to keep the results and `Esc` to clear the filter and restore your folder layout.
 
-- Press `n` or choose **Create branch** to create and check out a local branch at the selected commit. Before the first commit, this names the initial branch. To publish it, press `p` in **Changes** and confirm the displayed remote and branch. A remote can have any name, such as `team` or `fork`.
+- Press `n` or choose **Create branch** to create and check out a local branch at the selected commit. Before the first commit, this names the initial branch. To publish it, choose **Sync branch** on the current branch or press `p` in **Changes**. Confirm the displayed remote and branch. A remote can have any name, such as `team` or `fork`.
 - Select a branch and press `Enter` for its actions. **Check out branch** switches the working tree. For a remote branch, you can choose the local tracking branch name.
 - To merge, commit or stash tracked changes, check out the destination branch, highlight a local or fetched source branch, then press `Enter` and choose **Merge … into …**. Review the incoming commits and fast-forward status, then press `Enter` to merge or `Esc` to cancel. A remote-tracking source uses its last fetched commit.
 - To rebase, check out the branch whose commits you want to replay, highlight the local or fetched branch to use as its new base, and press `Enter`. For example, choose **Rebase feature/login onto upstream/main**. The preview lists the commits Git expects to replay. Press `Enter` to confirm or `Esc` to cancel. Replayed commits get new IDs.
@@ -60,7 +60,9 @@ Use ↑ and ↓ to move between visible rows. Press → to expand a folder or �
 - If a merge pauses on conflicts, resolve the files in your editor and stage them with `Space` in **Changes**. Open `F1` in Changes or Branches and choose **Continue merge** to use the prepared merge message, or **Abort merge** to abandon the merge. These actions are also available after reopening the repository.
 - For an interrupted cherry-pick, revert, or `git am`, open `F1` in Changes or Branches to continue, skip the current step, or abort. Stage resolved files before continuing.
 - **Delete branch** names the target before you confirm. For a remote branch, type the full name shown, such as `origin/topic`. Local deletion uses Git’s merged-branch check. Remote deletion checks that the server’s branch still points to the commit you reviewed.
-- **Fetch branches** updates the selected remote. From a local branch it fetches all configured fetch targets. You can also reach these actions with `F1`.
+- **Refresh repository** rereads the working tree, index, history, and refs from the local repository.
+- **Fetch branches** downloads commits and updates remote-tracking branches. Select a remote or one of its branches to fetch from it. From a local branch, Fetch contacts all configured fetch targets. Your checked-out branch stays in place.
+- **Sync branch** is available under `F1` in **Changes** or `Enter` on the checked-out branch in **Branches**. Review the pull source and push destination, which can be different remotes. Sync pulls with rebase, then pushes if the pull succeeds. For a branch with no upstream, Sync publishes it directly and sets tracking for future syncs.
 
 | Key | Action |
 | --- | --- |

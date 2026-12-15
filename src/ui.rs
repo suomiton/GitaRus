@@ -5,7 +5,9 @@ use crate::changes::Draft;
 use crate::console::Console;
 use crate::git::{File, Side, label};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, Paragraph, Row, Table, TableState, Wrap,
+};
 
 const BORDER: Color = Color::DarkGray;
 const FG: Color = Color::Reset;
@@ -783,7 +785,12 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     )
 }
 
-// Construct only the visible rows, even after paging deep into a graph.
+fn visible_rows(count: usize, selected: usize, height: u16) -> std::ops::Range<usize> {
+    let height = usize::from(height).min(count);
+    let first = selected.saturating_sub(height / 2).min(count - height);
+    first..first + height
+}
+
 fn draw_rows(
     f: &mut Frame,
     area: Rect,
@@ -792,11 +799,7 @@ fn draw_rows(
     focused: bool,
     mut render: impl FnMut(usize) -> Line<'static>,
 ) {
-    let height = area.height as usize;
-    let first = selected
-        .saturating_sub(height / 2)
-        .min(count.saturating_sub(height));
-    for (y, n) in (first..count).take(height).enumerate() {
+    for (y, n) in visible_rows(count, selected, area.height).enumerate() {
         let on = n == selected;
         let mut line = render(n);
         line.spans.insert(
@@ -943,22 +946,47 @@ fn history_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
         };
         return note(f, inner, message, DIM);
     }
-    draw_rows(f, inner, hist.rows.len(), hist.index, focused, |n| {
-        let row = &hist.rows[n];
-        let lane = row.lane.replace('*', "●");
-        let mut spans = vec![text(lane, TEAL)];
-        if let Some(c) = &row.commit {
-            spans.push(text(format!("{} ", &c.id[..8]), GOLD));
-            if !c.refs.is_empty() {
-                spans.push(text(format!("({}) ", c.refs), BLUE));
-            }
-            spans.extend([
-                text(&c.subject, FG),
-                text(format!("  {} · {}", c.author, c.date), DIM),
-            ]);
+    let widths = [
+        Constraint::Fill(1),
+        Constraint::Length((inner.width / 5).clamp(6, 24)),
+        Constraint::Length(10), // Git's YYYY-MM-DD author date.
+        Constraint::Length(8),
+    ];
+    let columns = match inner.width {
+        0..28 => 1,
+        28..64 => 3,
+        _ => 4,
+    };
+    let show_header = inner.height > 1;
+    let range = visible_rows(
+        hist.rows.len(),
+        hist.index,
+        inner.height - u16::from(show_header),
+    );
+    let mut state = TableState::default().with_selected(hist.index.saturating_sub(range.start));
+    let rows = hist.rows[range].iter().map(|row| {
+        let lane = Span::styled(row.lane.replace('*', "●"), TEAL);
+        let Some(commit) = &row.commit else {
+            return Row::new([Line::from(lane)]);
+        };
+        let mut summary = Line::from(vec![lane, Span::raw(commit.subject.as_str())]);
+        if !commit.refs.is_empty() {
+            summary.push_span(text(format!(" ({})", commit.refs), BLUE));
         }
-        Line::from(spans)
+        Row::new([
+            summary,
+            Line::from(commit.author.as_str()),
+            Line::from(commit.date.as_str()),
+            Line::from(Span::styled(&commit.id[..8], GOLD)),
+        ])
     });
+    let mut table = Table::new(rows, widths[..columns].iter().copied())
+        .highlight_symbol(text("▸ ", if focused { BLUE } else { DIM }))
+        .row_highlight_style(Style::new().reversed());
+    if show_header {
+        table = table.header(Row::new(["Commit", "Author", "Date", "Hash"]).bold());
+    }
+    f.render_stateful_widget(table, inner, &mut state);
 }
 fn files_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
     let title = if let Some(d) = &app.history.detail {

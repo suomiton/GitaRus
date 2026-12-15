@@ -3,6 +3,68 @@ use crate::app::Action;
 use KeyCode::*;
 
 #[test]
+fn history_and_search_align_author_and_date_under_their_headers() {
+    let f = Fixture::new();
+    for (author, date, subject) in [
+        ("Ada", "2026-03-10", "Fix"),
+        (
+            "Robin Longauthor Surname",
+            "2026-03-11",
+            "更新 a subject that runs past the commit column",
+        ),
+    ] {
+        f.git(&[
+            "commit",
+            "--allow-empty",
+            "--author",
+            &format!("{author} <team@example.test>"),
+            "--date",
+            &format!("{date}T12:00:00Z"),
+            "-qm",
+            subject,
+        ]);
+    }
+    let tip = f.git(&["rev-parse", "HEAD"]);
+    let (mut app, rx) = f.app();
+    key(&mut app, Tab);
+    until(&mut app, &rx, |a| a.history.graph.done);
+
+    let check_columns = |app: &App, width, show_hash| {
+        let display = screen(app, width);
+        let mut lines = display
+            .lines()
+            .skip_while(|line| !line.contains("Author") || !line.contains("Date"));
+        let header = lines.next().expect("history table header");
+        let column = |label| header[..header.find(label).unwrap()].chars().count();
+        let mut rows = lines.take(2);
+        for (author, date) in [("Robin", "2026-03-11"), ("Ada", "2026-03-10")] {
+            let row = rows.next().unwrap();
+            let at = |label| row.chars().skip(column(label)).collect::<String>();
+            assert!(at("Author").starts_with(author), "{row}");
+            assert!(at("Date").starts_with(date), "{row}");
+            if show_hash && author == "Robin" {
+                assert!(at("Hash").starts_with(&tip[..8]), "{row}");
+            }
+        }
+        assert_eq!(header.contains("Hash"), show_hash);
+    };
+    check_columns(&app, 120, false);
+    check_columns(&app, 48, false);
+    key(&mut app, Char('b'));
+    key(&mut app, Char('d'));
+    check_columns(&app, 120, true);
+
+    key(&mut app, Char('s'));
+    key(&mut app, Tab);
+    type_in(&mut app, "team@example.test");
+    key(&mut app, Enter);
+    until(&mut app, &rx, |a| {
+        a.history.results.as_ref().is_some_and(|r| r.done)
+    });
+    check_columns(&app, 120, true);
+}
+
+#[test]
 fn history_panes_toggle_independently_and_hidden_details_still_open_files() {
     let f = Fixture::new();
     f.write("file", "base");

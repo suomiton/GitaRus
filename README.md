@@ -38,7 +38,7 @@ Once you have staged changes, press `c` to write a commit message. `F3` inserts 
 
 Press `s` in Changes to review the configured upstream, then `Enter` to pull with rebase. Commit or stash tracked changes first. Unrelated untracked files can stay in place. If an incoming change would overwrite one, Git stops and identifies the path.
 
-**History** shows the branch and merge graph. Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. Choose **F1 → Fetch all remotes** to update remote-tracking branches and refresh the graph in its current scope. **Show all branches** includes local branches and fetched remote branches, including ones you’ve never checked out.
+**History** shows the branch and merge graph alongside columns for the author and date. Wider panes also show the short commit hash. Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. Choose **F1 → Fetch all remotes** to update remote-tracking branches and refresh the graph in its current scope. **Show all branches** includes local branches and fetched remote branches, including ones you’ve never checked out.
 
 Press `1` to focus the branch tree on the left, `2` for the graph, or `3` for commit details. Press `b` to hide or show the tree and `d` to hide or show details. The layout stays in place during the session. On a narrow terminal, the focused pane fills the screen.
 

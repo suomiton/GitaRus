@@ -3,6 +3,21 @@ impl App {
     pub(super) fn popup_key(&mut self, popup: Popup, code: KeyCode) {
         use KeyCode::*;
         match popup {
+            Popup::Revert(review, index) => match code {
+                Enter => self.revert(review),
+                Esc => {}
+                _ => {
+                    let delta = match code {
+                        Up => -1,
+                        Down => 1,
+                        PageUp => -12,
+                        PageDown => 12,
+                        _ => 0,
+                    };
+                    let index = shifted(index, delta, review.files.len());
+                    self.popup = Some(Popup::Revert(review, index));
+                }
+            },
             Popup::StageWarning(files, warning) => match code {
                 Enter => self.update_index(Side::Conflicted, files, true),
                 Esc => {}

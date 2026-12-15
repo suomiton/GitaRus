@@ -53,7 +53,9 @@ Moving the highlight updates the preview. Repository actions have context-specif
 
 A partially staged file appears in both lists. Each row opens its own patch. Show old and new paths for renames and an explicit file-change summary for binary files. Preserve the selected path across refreshes when it still exists.
 
-Space updates the index for the highlighted file, or for the files marked with x in that section. Unstaging preserves the working copy. Review staged patches in Changes and press c to write a message. The commit dialog summarizes the staged files, accepts a subject and optional body, and submits on Enter. Esc asks before discarding a nonempty draft. A failed hook or signing step keeps the draft available and shows Git’s error.
+Space updates the index for the highlighted file, or for the files marked with x in that section. Two quick presses of x mark the entire section. The r shortcut opens a confirmation listing the paths to revert. Unstaged revert restores tracked files from the index. Staged revert removes staged changes while keeping separate unstaged edits and leaving added files on disk.
+
+Unstaging preserves the working copy. Review staged patches in Changes and press c to write a message. The commit dialog summarizes the staged files, accepts a subject and optional body, and submits on Enter. Esc asks before discarding a nonempty draft. A failed hook or signing step keeps the draft available and shows Git’s error.
 
 Display unpushed commits above the files and use the local record of the push destination for the comparison. The p shortcut confirms the checked-out branch and its reviewed push destination. The s shortcut confirms the upstream and pulls with rebase with automatic stashing disabled. Git reports any untracked paths that would be overwritten.
 

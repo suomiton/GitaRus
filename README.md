@@ -28,7 +28,9 @@ Press `e` on a file to open its working copy in your editor. This also works fro
 
 GitaRus checks `VISUAL`, `EDITOR`, and `GIT_EDITOR` in that order, then your global and system Git `core.editor`. Omarchy’s editor launcher follows your chosen editor, including Neovim. On Windows, the fallback is the registered text-file editor. To use VS Code and have GitaRus wait until you close the file, set your editor command to `code --wait`.
 
-Press `Space` to stage the highlighted file or unstage it from the Staged section. To work with several files, mark them with `x` and press `Space` once. Marks apply to the current section. Tap `Shift` to jump to the next section with files. `F4` does the same in terminals that don’t report Shift on its own.
+Press `Space` to stage the highlighted file or unstage it from the Staged section. To work with several files, mark them with `x` or tap `x` twice quickly to mark the whole section. Marks apply to the cursor’s section. Tap `Shift` to jump to the next section with files. `F4` does the same in terminals that don’t report Shift on its own.
+
+Press `r` to revert the highlighted file or all marked files. Review the paths, then press `Enter` to revert or `Esc` to cancel. In **Unstaged**, tracked files return to their indexed versions and untracked files stay on disk. In **Staged**, GitaRus discards the staged edits and preserves separate working-copy edits. Staged additions become untracked. If Git cannot separate overlapping edits, the batch stays intact.
 
 Once you have staged changes, press `c` to write a commit message. `F3` inserts a newline for a longer message. You can also paste a multiline message and use ↑ or ↓ to edit another line. Press `Enter` to commit. If you press `Esc` or `Ctrl+C` with a draft open, confirm with `Enter` to discard the message or press `Esc` to keep editing. If Git rejects the commit, you can edit the draft and retry.
 
@@ -78,7 +80,8 @@ Use ↑ and ↓ to move between visible rows. Press → to expand a folder or �
 | F1 | Open or close the Actions popup |
 | v | Show or hide Console output |
 | e in Changes | Open the highlighted working-tree file in your editor |
-| Space / x in Changes | Stage or unstage files / mark or unmark a file |
+| Space / x / x x in Changes | Stage or unstage files / mark one file / mark the whole section |
+| r in Changes | Review and revert the marked files or the highlighted file |
 | Shift / F4 in Changes | Jump to the next file section |
 | c / p in Changes | Commit staged changes / push the current branch |
 | s | Pull with rebase in Changes, search History, or filter Branches |

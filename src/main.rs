@@ -10,6 +10,7 @@ mod integration;
 mod process;
 mod rebase;
 mod recovery;
+mod revert;
 mod ui;
 
 use anyhow::{Result, ensure};
@@ -148,7 +149,7 @@ fn run() -> Result<()> {
     if let Some(arg) = std::env::args_os().nth(1) {
         if arg == "--help" || arg == "-h" {
             println!(
-                "GitaRus · Git terminal client\n\nUsage: gitarus\n\nRun inside a Git working tree. Tab switches views, F1 opens actions, and v toggles Console output. In Changes, e opens the selected file in your editor, Space stages or unstages, c commits, p pushes, and s pulls with rebase."
+                "GitaRus · Git terminal client\n\nUsage: gitarus\n\nRun inside a Git working tree. Tab switches views, F1 opens actions, and v toggles Console output. Enter opens a pane or selection and Esc returns.\n\nIn Changes, x marks a file, x x marks the section, Space stages or unstages, and r reviews a revert. Use e to edit, c to commit, p to push, or s to pull with rebase.\n\nIn History, 1 focuses branches, 2 the graph, and 3 commit details. Use b and d to toggle the side panels, or g on a branch to go to its tip."
             );
             return Ok(());
         }
@@ -208,7 +209,7 @@ fn run() -> Result<()> {
                         // Paint the result of a key before accepting another confirmation.
                         break;
                     }
-                    done @ (Msg::Index(..) | Msg::StageWarning(..)) => {
+                    done @ (Msg::Index(..) | Msg::StageWarning(..) | Msg::RevertReview(..)) => {
                         app.update(done);
                         read_next.send(())?;
                     }

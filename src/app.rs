@@ -32,6 +32,7 @@ pub enum Msg {
     IntegrationPreview(u64, Outcome<Vec<String>>),
     Branches(u64, Outcome<Branches>),
     StageWarning(Vec<File>, String),
+    RevertReview(Outcome<crate::revert::Revert>),
     Index(Outcome<String>, Outcome<Status>),
     Outgoing(u64, Outcome<Outgoing>),
     Status(u64, Outcome<Status>),
@@ -102,6 +103,7 @@ pub enum Focus {
 }
 
 pub enum Popup {
+    Revert(crate::revert::Revert, usize),
     StageWarning(Vec<File>, String),
     DiscardDraft { draft: Draft, quit: bool },
     Commit(Draft),
@@ -120,6 +122,7 @@ pub struct ChangesState {
     status_task: Task,
     pub index_busy: bool,
     pub marked: BTreeSet<PathBuf>,
+    last_mark: Option<(std::time::Instant, Side, PathBuf)>,
     expanded_dirs: BTreeSet<PathBuf>,
     pub index: usize,
     pub outgoing: Option<Outgoing>,
@@ -364,6 +367,14 @@ impl App {
     pub fn update(&mut self, msg: Msg) {
         match msg {
             Msg::Console => self.repo.console.acknowledge(),
+            Msg::RevertReview(result) => {
+                self.changes.index_busy = false;
+                self.notice = None;
+                self.popup = Some(match result {
+                    Ok(review) => Popup::Revert(review, 0),
+                    Err(error) => Popup::ChangeError(error),
+                });
+            }
             Msg::StageWarning(files, warning) => {
                 self.changes.index_busy = false;
                 self.notice = None;

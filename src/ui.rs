@@ -257,6 +257,7 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         ""
     };
     let mut footer_text = match &app.popup {
+        Some(Popup::Revert(..)) => " Enter revert   Esc cancel   ↑↓ review files".into(),
         Some(Popup::StageWarning(..)) => " Enter stage anyway   Esc cancel".into(),
         Some(Popup::DiscardDraft { .. }) => " Enter discard   Esc keep editing".into(),
         Some(Popup::Commit(_)) => " Enter commit   F3 newline   Esc cancel".to_owned(),
@@ -299,7 +300,7 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         }
         None if app.view == View::Changes => {
             format!(
-                " Space stage/unstage   x mark   e edit   c commit   p push   s pull --rebase\n Tab views   F1 actions   v console   {hints}"
+                " Space stage/unstage   x mark   xx mark all   r revert   e edit   c commit   p push   s pull --rebase\n Tab views   F1 actions   v console   {hints}"
             )
         }
         None if app.view == View::History
@@ -340,6 +341,7 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
 
 fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
     match &app.popup {
+        Some(Popup::Revert(review, index)) => revert_dialog(f, body, review, *index),
         Some(Popup::Actions(actions, i)) => {
             let outer = centered(body, 56, actions.len() as u16 + 2);
             f.render_widget(Clear, outer);
@@ -394,6 +396,50 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
         Some(Popup::BranchFilter { .. }) => {}
         None => {}
     }
+}
+
+fn revert_dialog(f: &mut Frame, body: Rect, review: &crate::revert::Revert, index: usize) {
+    let title = format!("Revert {} changes", review.side.to_string().to_lowercase());
+    let message = if review.side == Side::Staged {
+        "Discard the selected staged changes? Separate unstaged edits and newly added files stay on disk."
+    } else {
+        "Discard the selected unstaged edits and restore their staged versions?"
+    };
+    let message = if review.untracked_kept > 0 {
+        format!(
+            "{message}\nKeeping {} untracked {} on disk.",
+            review.untracked_kept,
+            if review.untracked_kept == 1 {
+                "entry"
+            } else {
+                "entries"
+            }
+        )
+    } else {
+        message.to_owned()
+    };
+    let paragraph = Paragraph::new(message).fg(GOLD).wrap(Wrap { trim: false });
+    let width = body.width.min(78);
+    let lines = paragraph
+        .line_count(width.saturating_sub(2))
+        .min(body.height as usize) as u16;
+    let height = lines
+        .saturating_add(3)
+        .saturating_add(review.files.len().min(12) as u16);
+    let outer = centered(body, width, height);
+    f.render_widget(Clear, outer);
+    let inner = content(
+        f,
+        outer,
+        &format!("{title} · {}", crate::counted(review.files.len(), "file")),
+        true,
+    );
+    let [msg, files] =
+        Layout::vertical([Constraint::Length(lines + 1), Constraint::Fill(1)]).areas(inner);
+    f.render_widget(paragraph, msg);
+    draw_rows(f, files, review.files.len(), index, true, |i| {
+        file_line(&review.files[i])
+    });
 }
 
 fn draw_console(

@@ -157,6 +157,13 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return;
         }
+        let mark_key = self.view == View::Changes
+            && self.popup.is_none()
+            && key.code == Char('x')
+            && key.modifiers.is_empty();
+        if !mark_key {
+            self.changes.last_mark = None;
+        }
         self.solo_shift = None;
         if key.kind == KeyEventKind::Repeat
             && !matches!(

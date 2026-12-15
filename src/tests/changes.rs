@@ -482,7 +482,7 @@ fn push_requires_a_loaded_target_and_unmodified_shortcut() {
     assert!(app.popup.is_none() && app.pending_branch.is_none());
     until(&mut app, &rx, |a| a.changes.outgoing.is_some());
     for modifier in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
-        for c in ['p', 's', 'x', 'q', ' '] {
+        for c in ['p', 's', 'r', 'x', 'q', ' '] {
             app.key(KeyEvent::new(Char(c), modifier));
             assert!(
                 app.popup.is_none()

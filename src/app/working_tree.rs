@@ -68,37 +68,52 @@ impl App {
         if self.changes.marked.is_empty() && self.expand_directory() {
             return;
         }
-        let Some((side, file)) = self.changes.selected() else {
+        if let Some((side, files)) = self.changes.selection() {
+            self.update_index(side, files, false);
+        }
+    }
+
+    pub(super) fn review_revert(&mut self) {
+        let Some((side, files)) = self.changes.selection() else {
             return;
         };
-        let side = *side;
-        let files = if self.changes.marked.is_empty() {
-            vec![file.clone()]
-        } else {
-            self.changes
-                .status
-                .as_ref()
-                .unwrap()
-                .files
-                .iter()
-                .filter(|(s, f)| *s == side && self.changes.marked.contains(&f.path))
-                .map(|(_, f)| f.clone())
-                .collect()
-        };
-        self.update_index(side, files, false);
+        if side == Side::Conflicted {
+            self.notice = Some("Resolve the selected conflict before reverting.".into());
+            return;
+        }
+        if files.iter().all(|file| file.status == "?") {
+            self.notice = Some(
+                "Untracked files have no indexed version to restore. They are kept on disk.".into(),
+            );
+            return;
+        }
+        self.changes.index_busy = true;
+        self.notice = Some("Reading selected changes…".into());
+        let (repo, tx) = (self.repo.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let result =
+                crate::revert::Revert::review(&repo, side, files).map_err(crate::error_message);
+            let _ = tx.send(Msg::RevertReview(result));
+        });
     }
+
+    pub(super) fn revert(&mut self, review: crate::revert::Revert) {
+        self.write_files("Reverting selected files…", move |repo, _| {
+            Some(
+                review
+                    .run(repo)
+                    .map(|()| format!("Reverted {}", crate::counted(review.files.len(), "file"))),
+            )
+        });
+    }
+
     pub(super) fn update_index(
         &mut self,
         side: Side,
         files: Vec<crate::git::File>,
         confirmed: bool,
     ) {
-        self.changes.status_task.invalidate();
-        self.changes.index_busy = true;
-        self.notice = Some("Updating the index…".into());
-        let (repo, tx) = (self.repo.clone(), self.tx.clone());
-        let dirs = self.changes.expanded_dirs.clone();
-        thread::spawn(move || {
+        self.write_files("Updating the index…", move |repo, tx| {
             let checked = if side != Side::Staged && !confirmed {
                 repo.conflict_warning(&files)
             } else {
@@ -106,19 +121,40 @@ impl App {
             };
             if let Ok(Some(message)) = checked {
                 let _ = tx.send(Msg::StageWarning(files, message));
-                return;
+                return None;
             }
-            let result = checked
-                .and_then(|_| repo.change_index(side, &files))
-                .map(|()| {
-                    let verb = if side == Side::Staged {
-                        "Unstaged"
-                    } else {
-                        "Staged"
-                    };
-                    format!("{verb} {}", crate::counted(files.len(), "file"))
-                })
-                .map_err(crate::error_message);
+            Some(
+                checked
+                    .and_then(|_| repo.change_index(side, &files))
+                    .map(|()| {
+                        let verb = if side == Side::Staged {
+                            "Unstaged"
+                        } else {
+                            "Staged"
+                        };
+                        format!("{verb} {}", crate::counted(files.len(), "file"))
+                    }),
+            )
+        });
+    }
+
+    fn write_files(
+        &mut self,
+        notice: &str,
+        write: impl FnOnce(&crate::git::Repo, &super::Sender<Msg>) -> Option<Result<String>>
+        + Send
+        + 'static,
+    ) {
+        self.changes.status_task.invalidate();
+        self.changes.index_busy = true;
+        self.notice = Some(notice.into());
+        let (repo, tx) = (self.repo.clone(), self.tx.clone());
+        let dirs = self.changes.expanded_dirs.clone();
+        thread::spawn(move || {
+            let Some(result) = write(&repo, &tx) else {
+                return;
+            };
+            let result = result.map_err(crate::error_message);
             let status = repo
                 .expanded_status(&Job::default(), &dirs)
                 .map_err(crate::error_message);
@@ -138,11 +174,29 @@ impl App {
         self.read_outgoing();
     }
     pub(super) fn toggle_mark(&mut self) {
-        if self.expand_directory() {
+        let Some((side, file)) = self.changes.selected() else {
             return;
-        }
-        if let Some((_, f)) = self.changes.selected() {
-            let path = f.path.clone();
+        };
+        let (side, path) = (*side, file.path.clone());
+        let now = std::time::Instant::now();
+        if self
+            .changes
+            .last_mark
+            .take()
+            .is_some_and(|(last, section, previous)| {
+                section == side
+                    && previous == path
+                    && now.duration_since(last) <= std::time::Duration::from_millis(450)
+            })
+        {
+            if let Some(status) = &self.changes.status {
+                self.changes.marked = status.files[status.section(side)]
+                    .iter()
+                    .map(|(_, file)| file.path.clone())
+                    .collect();
+            }
+        } else {
+            self.changes.last_mark = Some((now, side, path.clone()));
             if !self.changes.marked.remove(&path) {
                 self.changes.marked.insert(path);
             }
@@ -186,6 +240,20 @@ impl App {
 }
 
 impl super::ChangesState {
+    fn selection(&self) -> Option<(Side, Vec<File>)> {
+        let (side, file) = self.selected()?;
+        let status = self.status.as_ref()?;
+        let files = if self.marked.is_empty() {
+            vec![file.clone()]
+        } else {
+            status.files[status.section(*side)]
+                .iter()
+                .filter(|(_, file)| self.marked.contains(&file.path))
+                .map(|(_, file)| file.clone())
+                .collect()
+        };
+        Some((*side, files))
+    }
     pub fn selected(&self) -> Option<&(Side, File)> {
         self.status.as_ref()?.files.get(self.index)
     }
@@ -197,13 +265,16 @@ impl super::ChangesState {
 
     pub(super) fn actions(&self, actions: &mut Vec<super::Action>) {
         use super::Action;
-        if self.selected().is_some() {
+        if let Some((side, _)) = self.selected() {
             actions.extend([
                 Action::Index,
                 Action::Mark,
                 Action::Section,
                 Action::EditFile,
             ]);
+            if *side != Side::Conflicted {
+                actions.push(Action::Revert);
+            }
         }
         if self
             .status
@@ -222,6 +293,7 @@ impl super::ChangesState {
             KeyCode::Char(' ') => Action::Index,
             KeyCode::Char('e') => Action::EditFile,
             KeyCode::Char('x') => Action::Mark,
+            KeyCode::Char('r') => Action::Revert,
             KeyCode::F(4) => Action::Section,
             KeyCode::Char('c') => Action::Commit,
             KeyCode::Char('p') => Action::Push,

@@ -187,7 +187,7 @@ impl Draft {
 }
 
 impl File {
-    fn index_paths(&self) -> impl Iterator<Item = &std::path::Path> {
+    pub(crate) fn index_paths(&self) -> impl Iterator<Item = &std::path::Path> {
         self.old
             .as_deref()
             .filter(|_| self.status == "R")

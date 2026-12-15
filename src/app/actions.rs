@@ -6,6 +6,7 @@ use super::{
 pub enum Action {
     EditFile,
     Index,
+    Revert,
     Mark,
     Section,
     Commit,
@@ -42,6 +43,7 @@ impl Action {
                 }
             }
             Self::Mark => "Mark or unmark file  ·  x".into(),
+            Self::Revert => "Revert selected changes…  ·  r".into(),
             Self::Section => "Switch file section  ·  Shift / F4".into(),
             Self::Commit => "Commit staged changes…  ·  c".into(),
             Self::Push => "Push current branch  ·  p".into(),
@@ -166,6 +168,7 @@ impl App {
                 }
             }
             Action::Index => self.stage_selection(),
+            Action::Revert => self.review_revert(),
             Action::Mark => self.toggle_mark(),
             Action::Section => self.switch_section(),
             Action::Commit => {

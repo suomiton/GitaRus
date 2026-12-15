@@ -222,7 +222,6 @@ fn history_body(f: &mut Frame, body: Rect, app: &App) {
 
 fn navigation_hints(app: &App) -> &'static str {
     match (app.focus, app.view) {
-        (Focus::Branches, _) => "g go to tip   Enter actions   ↑↓ select   ←→ folders",
         (Focus::Preview, View::History) => "Enter files   ↑↓ scroll   Esc list",
         (Focus::Preview, _) => "Esc list   ↑↓ scroll   Shift+←→ pan",
         (Focus::List, View::History) if app.history.details_visible => "Enter details   ↑↓ commits",
@@ -231,7 +230,7 @@ fn navigation_hints(app: &App) -> &'static str {
         }
         (Focus::List, View::History) => "Enter files   ↑↓ commits",
         (Focus::List, View::Files) => "Enter patch   ↑↓ files   Esc history",
-        (Focus::List, View::Branches)
+        (Focus::List, View::Branches) | (Focus::Branches, _)
             if matches!(
                 app.branches.rows.get(app.branches.selected),
                 Some(BranchRow::Folder { .. })
@@ -239,7 +238,8 @@ fn navigation_hints(app: &App) -> &'static str {
         {
             "→ expand   ← collapse/parent   ↑↓ select"
         }
-        (Focus::List, View::Branches) => "Enter actions   ← parent   ↑↓ select   n create",
+        (Focus::Branches, _) => "Enter check out   g go to tip   ↑↓ select   ← parent",
+        (Focus::List, View::Branches) => "Enter check out   ← parent   ↑↓ select   n create",
         (Focus::List, View::Changes) => "Enter patch   Shift/F4 section",
     }
 }

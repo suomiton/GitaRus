@@ -70,6 +70,9 @@ fn jumping_to_a_remote_branch_leaves_search_and_preserves_checkout() {
             .any(|a| matches!(a, Action::Branch(BranchOp::Fetch(Some(r))) if r == "team"))
     );
     key(&mut app, Enter);
+    assert!(screen(&app, 120).contains("Track team/main in a local branch"));
+    key(&mut app, Esc);
+    key(&mut app, F(1));
     assert!(screen(&app, 120).contains("Show team/main in history"));
     key(&mut app, Enter);
     until(&mut app, &rx, |a| {

@@ -24,7 +24,7 @@ fn select_base(app: &mut App, rx: &Receiver<Msg>, name: &str) {
 }
 
 fn open_rebase(app: &mut App, rx: &Receiver<Msg>) {
-    key(app, Enter);
+    key(app, F(1));
     let Some(Popup::Actions(actions, _)) = &app.popup else {
         panic!("Expected branch actions")
     };

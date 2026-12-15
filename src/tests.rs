@@ -550,9 +550,11 @@ fn branch_tab_create_checkout_delete_and_header() {
     type_in(&mut app, "MAIN");
     key(&mut app, Enter);
     assert_eq!(app.branches.branch().unwrap().display(), "main");
-    choose_action(&mut app, |a| {
-        matches!(a, Action::Branch(BranchOp::Checkout { .. }))
-    });
+    key(&mut app, Enter);
+    assert!(screen(&app, 120).contains("Switch working tree to main"));
+    key(&mut app, Esc);
+    assert_eq!(f.git(&["branch", "--show-current"]), "topic/ui");
+    key(&mut app, Enter);
     apply_branch(&mut app);
     until(&mut app, &rx, |a| {
         a.branches
@@ -672,7 +674,6 @@ fn branches_grouped_by_remote_checkout_tracking_and_leased_delete() {
     type_in(&mut app, "UPSTREAM/topic");
     key(&mut app, Enter);
     assert_eq!(app.branches.branch().unwrap().display(), upstream.display());
-    key(&mut app, Enter);
     key(&mut app, Enter);
     assert!(screen(&app, 95).contains("Track upstream/topic/nested"));
     apply_branch(&mut app);

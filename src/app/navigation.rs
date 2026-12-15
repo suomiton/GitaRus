@@ -34,14 +34,6 @@ impl App {
             (Focus::List, _) => {}
         }
     }
-    fn has_selection(&self) -> bool {
-        match self.focused_view() {
-            View::Changes => self.changes.selected().is_some(),
-            View::History => self.history.active().selected().is_some(),
-            View::Files => self.current_file().is_some(),
-            View::Branches => self.branches.branch().is_some(),
-        }
-    }
     pub(super) fn expand_directory(&mut self) -> bool {
         if self.view == View::Changes
             && let Some((_, file)) = self.changes.selected()
@@ -54,31 +46,37 @@ impl App {
         false
     }
     fn open(&mut self) {
-        if self.expand_directory() {
-            return;
-        }
-        if !self.has_selection() {
-            return;
-        }
-        if self.focused_view() == View::Branches {
-            self.popup = Some(Popup::Actions(self.actions(), 0));
-        } else if self.view == View::History {
-            if self.focus == Focus::List && self.history.details_visible {
-                self.focus = Focus::Preview;
-                return;
+        match self.focused_view() {
+            View::Branches => {
+                if let Some(branch) = self.branches.branch() {
+                    if branch.current {
+                        self.notice = Some(format!("Already on {}", branch.display()));
+                    } else {
+                        self.act(Action::Branch(self.branches.checkout(branch.clone())));
+                    }
+                }
             }
-            self.show(View::Files);
-            if self
-                .history
-                .active()
-                .search
-                .as_ref()
-                .is_some_and(|q| q.changes && !q.term.is_empty())
-            {
+            View::Changes if !self.expand_directory() && self.changes.selected().is_some() => {
                 self.focus = Focus::Preview;
             }
-        } else {
-            self.focus = Focus::Preview;
+            View::Files if self.current_file().is_some() => self.focus = Focus::Preview,
+            View::History if self.history.active().selected().is_some() => {
+                if self.focus == Focus::List && self.history.details_visible {
+                    self.focus = Focus::Preview;
+                    return;
+                }
+                self.show(View::Files);
+                if self
+                    .history
+                    .active()
+                    .search
+                    .as_ref()
+                    .is_some_and(|q| q.changes && !q.term.is_empty())
+                {
+                    self.focus = Focus::Preview;
+                }
+            }
+            _ => {}
         }
     }
     fn move_by(&mut self, delta: isize) {

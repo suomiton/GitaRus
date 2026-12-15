@@ -42,7 +42,7 @@ Press `s` in Changes to review the configured upstream, then `Enter` to pull wit
 
 Press `1` to focus the branch tree on the left, `2` for the graph, or `3` for commit details. Press `b` to hide or show the tree and `d` to hide or show details. The layout stays in place during the session. On a narrow terminal, the focused pane fills the screen.
 
-In the tree, use the arrows to navigate, `s` to filter, and `Enter` for branch actions. Press `g` on a local or remote branch to select its tip in the graph and move focus there. GitaRus leaves search results and opens the all-branches graph if the tip is outside the loaded rows. The checked-out branch stays in place.
+In the tree, use the arrows to navigate, `s` to filter, `Enter` for checkout, and `F1` for branch actions. Press `g` on a local or remote branch to select its tip in the graph and move focus there. GitaRus leaves search results and opens the all-branches graph if the tip is outside the loaded rows. The checked-out branch stays in place.
 
 **Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. Date fields accept calendar dates such as `2026-03-15` and Git expressions such as `2 weeks ago`. Press `Enter` on any field to search. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
 
@@ -56,25 +56,25 @@ Use `Shift + Page Up` or `Shift + Page Down` to scroll through recent output and
 
 The **Branches** tab shows local branches and each remote in separate trees. It splits branch names at each slash. For example, `feature/ui/buttons` appears as the branch `buttons` inside the folders `feature` and `ui`. The current branch is marked with an asterisk and its folders open on entry.
 
-Use ↑ and ↓ to move between visible rows. Press → to expand a folder or ← to collapse it. On a branch or a closed folder, ← selects its parent. Press `Enter` on a branch to open its actions. Press `s` to search full branch names, including names such as `upstream/feature/ui/buttons`. Search opens matching paths. Press `Enter` to keep the results and `Esc` to clear the filter and restore your folder layout.
+Use ↑ and ↓ to move between visible rows. Press → to expand a folder or ← to collapse it. On a branch or a closed folder, ← selects its parent. Press `Enter` on a branch to open checkout, or `F1` for its actions. Press `s` to search full branch names, including names such as `upstream/feature/ui/buttons`. Search opens matching paths. Press `Enter` to keep the results and `Esc` to clear the filter and restore your folder layout.
 
 - Press `n` or choose **Create branch** to create and check out a local branch at the selected commit. Before the first commit, this names the initial branch. To publish it, choose **Sync branch** on the current branch or press `p` in **Changes**. Confirm the displayed remote and branch. A remote can have any name, such as `team` or `fork`.
-- Select a branch and press `Enter` for its actions. **Check out branch** switches the working tree. For a remote branch, you can choose the local tracking branch name.
-- To merge, commit or stash tracked changes, check out the destination branch, highlight a local or fetched source branch, then press `Enter` and choose **Merge … into …**. Review the incoming commits and fast-forward status, then press `Enter` to merge or `Esc` to cancel. A remote-tracking source uses its last fetched commit.
-- To rebase, check out the branch whose commits you want to replay, highlight the local or fetched branch to use as its new base, and press `Enter`. For example, choose **Rebase feature/login onto upstream/main**. The preview lists the commits Git expects to replay. Press `Enter` to confirm or `Esc` to cancel. Replayed commits get new IDs.
+- To switch branches, highlight a branch, press `Enter` to review the checkout, then press `Enter` to confirm. For a remote branch, you can edit the suggested local tracking branch name before confirming.
+- To merge, commit or stash tracked changes, check out the destination branch, highlight a local or fetched source branch, then press `F1` and choose **Merge … into …**. Review the incoming commits and fast-forward status, then press `Enter` to merge or `Esc` to cancel. A remote-tracking source uses its last fetched commit.
+- To rebase, check out the branch whose commits you want to replay, highlight the local or fetched branch to use as its new base, and press `F1`. For example, choose **Rebase feature/login onto upstream/main**. The preview lists the commits Git expects to replay. Press `Enter` to confirm or `Esc` to cancel. Replayed commits get new IDs.
 - If a rebase pauses, resolve conflicts and stage the files with `Space` in **Changes**. Press `F1` in Changes or Branches and choose **Continue rebase**, **Skip this commit**, or **Abort rebase**. These actions also work after a pull with rebase or after reopening GitaRus.
 - If a merge pauses on conflicts, resolve the files in your editor and stage them with `Space` in **Changes**. Open `F1` in Changes or Branches and choose **Continue merge** to use the prepared merge message, or **Abort merge** to abandon the merge. These actions are also available after reopening the repository.
 - For an interrupted cherry-pick, revert, or `git am`, open `F1` in Changes or Branches to continue, skip the current step, or abort. Stage resolved files before continuing.
 - **Delete branch** names the target before you confirm. For a remote branch, type the full name shown, such as `origin/topic`. Local deletion uses Git’s merged-branch check. Remote deletion checks that the server’s branch still points to the commit you reviewed.
 - **Refresh repository** rereads the working tree, index, history, and refs from the local repository.
 - **Fetch branches** downloads commits and updates remote-tracking branches. Select a remote or one of its branches to fetch from it. From a local branch, Fetch contacts all configured fetch targets. Your checked-out branch stays in place.
-- **Sync branch** is available under `F1` in **Changes** or `Enter` on the checked-out branch in **Branches**. Review the pull source and push destination, which can be different remotes. Sync pulls with rebase, then pushes if the pull succeeds. For a branch with no upstream, Sync publishes it directly and sets tracking for future syncs.
+- **Sync branch** is available under `F1` in **Changes** or with the checked-out branch selected in **Branches**. Review the pull source and push destination, which can be different remotes. Sync pulls with rebase, then pushes if the pull succeeds. For a branch with no upstream, Sync publishes it directly and sets tracking for future syncs.
 
 | Key | Action |
 | --- | --- |
 | ↑ / ↓ | Select a row or scroll the focused preview |
 | → / ← in the branch tree | Expand a folder / collapse it or select its parent |
-| Enter | Focus details or a patch, open a commit’s files from details, or activate a menu action |
+| Enter | Open checkout on a branch, inspect the selected commit or file, or activate a menu action |
 | Esc | Return from the preview to the list, close a popup, or go back one level |
 | Tab / Shift + Tab | Cycle through Changes, History, and Branches |
 | F1 | Open or close the Actions popup |

@@ -71,7 +71,7 @@ History search offers **Commit message** and **Changed lines**, with filters for
 
 List local branches and group remote-tracking branches by remote. Nest slash-separated branch names under expandable folders. Up and Down move between visible rows. Right expands a folder. Left collapses an open folder or selects the parent of a branch or closed folder. Filtering reveals matching branch paths. Keep names such as `origin/main` and `upstream/main` visible in previews and action labels. Show the current branch, its configured upstream, and ahead/behind counts against the last fetched state.
 
-Keep the checked-out branch and its configured tracking remote in the header across tabs and dialogs. Show **Remote none** when there is no remote and show the commit ID when HEAD is detached. Moving through the branch list changes only the selection. Enter opens actions for that branch.
+Keep the checked-out branch and its configured tracking remote in the header across tabs and dialogs. Show **Remote none** when there is no remote and show the commit ID when HEAD is detached. Moving through the branch list changes only the selection. Enter opens checkout for the highlighted branch. F1 opens its action menu.
 
 | Action | Behavior |
 | --- | --- |

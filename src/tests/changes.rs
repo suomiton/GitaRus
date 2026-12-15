@@ -134,6 +134,9 @@ fn sync_publishes_the_current_branch_on_its_first_sync() {
     assert!(!app.actions().iter().any(is_sync));
     key(&mut app, Down);
     key(&mut app, Enter);
+    assert!(app.popup.is_none() && app.pending_branch.is_none());
+    assert!(screen(&app, 120).contains("Already on topic"));
+    key(&mut app, F(1));
     assert!(matches!(&app.popup, Some(Popup::Actions(actions, _)) if actions.iter().any(is_sync)));
     key(&mut app, Esc);
     review_sync(&mut app, &rx);

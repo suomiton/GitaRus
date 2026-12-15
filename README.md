@@ -4,6 +4,10 @@ GitaRus is a lightweight Git TUI client written in Rust, with an interface inspi
 
 ## Run
 
+Install Git and download the executable for your platform from [GitHub Releases](https://github.com/suomiton/GitaRus/releases/latest). Choose `arm64` for Apple silicon or ARM Linux and `x86_64` for Intel or AMD. Each release includes a `SHA256SUMS` file for checking downloads.
+
+On Linux or macOS, rename the download to `gitarus`, run `chmod +x gitarus`, and put it on your `PATH`. On Windows, rename the download to `gitarus.exe` and place it in a folder on your `PATH`.
+
 With Rust and Git installed, build the binary from this checkout:
 
 ```sh
@@ -38,9 +42,18 @@ Once you have staged changes, press `c` to write a commit message. `F3` inserts 
 
 Press `s` in Changes to review the configured upstream, then `Enter` to pull with rebase. Commit or stash tracked changes first. Unrelated untracked files can stay in place. If an incoming change would overwrite one, Git stops and identifies the path.
 
-**History** shows the branch and merge graph alongside columns for the author and date. Wider panes also show the short commit hash. Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. Choose **F1 → Fetch all remotes** to update remote-tracking branches and refresh the graph in its current scope. **Show all branches** includes local branches and fetched remote branches, including ones you’ve never checked out.
+**History** shows the branch and merge graph with badges before each commit subject. `HEAD→main` marks the checked-out branch, `origin/main` marks a remote branch, and `#v1` marks a tag. When space is tight, names shorten and a badge such as `+2` counts additional refs. Wider panes also show the author, date, and short commit hash.
+
+Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. Choose **F1 → Fetch all remotes** to update remote-tracking branches and refresh the graph in its current scope. **Show all branches** includes local branches and fetched remote branches, including ones you’ve never checked out.
 
 Press `1` to focus the branch tree on the left, `2` for the graph, or `3` for commit details. Press `b` to hide or show the tree and `d` to hide or show details. The layout stays in place during the session. On a narrow terminal, the focused pane fills the screen.
+
+Select an earlier commit and choose **F1 → Revert branch to this commit** to move the current local branch back with Git reset. This rewrites local history without creating a new commit. Check the branch name and both commit IDs in the dialog. Use ↑ and ↓ to select the mode or `Esc` to cancel.
+
+- **Soft reset** keeps the index and working tree intact. Changes from later commits normally appear as staged changes.
+- **Hard reset** replaces the index and tracked files with the selected commit. It discards staged and unstaged tracked edits and may delete untracked files that obstruct the reset. Press `Enter` again to confirm.
+
+At another branch’s tip, **Checkout branch** opens the normal checkout dialog. In the all-branches graph, selecting a commit outside the current branch’s history offers the branches that contain it. Checkout switches to the chosen branch’s tip.
 
 In the tree, use the arrows to navigate, `s` to filter, `Enter` for checkout, and `F1` for branch actions. Press `g` on a local or remote branch to select its tip in the graph and move focus there. GitaRus leaves search results and opens the all-branches graph if the tip is outside the loaded rows. The checked-out branch stays in place.
 

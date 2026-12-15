@@ -47,18 +47,25 @@ fn branch_tree_expands_each_segment_and_search_preserves_folders() {
     key(&mut app, Down);
     assert!(folder(&app, None, "topic", false));
     assert!(!screen(&app, 120).contains("buttons"));
+    key(&mut app, Enter);
+    assert!(app.popup.is_none() && folder(&app, None, "topic", false));
+    app.key(KeyEvent::from(Right), ui::panes_side_by_side(48));
+    assert!(folder(&app, None, "topic", true));
     key(&mut app, Right);
-    assert!(folder(&app, None, "topic", false));
-    key(&mut app, Enter);
+    assert!(folder(&app, None, "topic", true));
     key(&mut app, Down);
     assert!(folder(&app, None, "topic/ui", false));
-    key(&mut app, Enter);
+    key(&mut app, Right);
     key(&mut app, Down);
+    key(&mut app, Right);
     assert_eq!(app.branches.branch().unwrap().display(), "topic/ui/buttons");
-    key(&mut app, Esc);
+    assert!(app.popup.is_none());
+    key(&mut app, Left);
     assert!(folder(&app, None, "topic/ui", true));
-    key(&mut app, Enter);
+    app.key(KeyEvent::from(Left), ui::panes_side_by_side(48));
     assert!(folder(&app, None, "topic/ui", false));
+    key(&mut app, Left);
+    assert!(folder(&app, None, "topic", true));
     assert!(!app.actions().iter().any(|a| matches!(
         a,
         Action::Branch(BranchOp::Integrate(_))
@@ -72,6 +79,11 @@ fn branch_tree_expands_each_segment_and_search_preserves_folders() {
         "origin/topic/ui/forms"
     );
     assert!(screen(&app, 120).contains("▾ ui/"));
+    key(&mut app, Left);
+    key(&mut app, Left);
+    assert!(folder(&app, Some("origin"), "topic/ui", false));
+    key(&mut app, Right);
+    assert!(folder(&app, Some("origin"), "topic/ui", true));
     key(&mut app, Esc);
     let restored = screen(&app, 120);
     assert!(restored.contains("▸ ui/") && !restored.contains("buttons"));

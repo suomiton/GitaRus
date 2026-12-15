@@ -50,7 +50,7 @@ Use `Shift + Page Up` or `Shift + Page Down` to scroll through recent output and
 
 The **Branches** tab shows local branches and each remote in separate trees. It splits branch names at each slash. For example, `feature/ui/buttons` appears as the branch `buttons` inside the folders `feature` and `ui`. The current branch is marked with an asterisk and its folders open on entry.
 
-Use ↑ and ↓ to select a folder, then press `Enter` to expand or collapse it. `Esc` selects its parent. Press `s` to search full branch names, including names such as `upstream/feature/ui/buttons`. Search opens matching paths. Press `Enter` to keep the results and `Esc` to clear the filter and restore your folder layout.
+Use ↑ and ↓ to move between visible rows. Press → to expand a folder or ← to collapse it. On a branch or a closed folder, ← selects its parent. Press `Enter` on a branch to open its actions. Press `s` to search full branch names, including names such as `upstream/feature/ui/buttons`. Search opens matching paths. Press `Enter` to keep the results and `Esc` to clear the filter and restore your folder layout.
 
 - Press `n` to create a local branch from the selected branch. Before the first commit, the dialog lets you name and check out the initial branch.
 - To create a branch on a server, choose **Create branch on** with the destination remote in its name. The new remote branch starts at the selected commit. Your working tree stays on its current branch.
@@ -66,9 +66,9 @@ Use ↑ and ↓ to select a folder, then press `Enter` to expand or collapse it.
 | Key | Action |
 | --- | --- |
 | ↑ / ↓ | Select a row or scroll the focused preview |
-| → | Focus the preview when it is visible beside the list |
+| → | Expand a folder in Branches, or focus the preview when visible beside the list |
 | Enter | Open the selected commit or file, or run the highlighted menu action |
-| ← | Focus the list when it is visible beside the preview |
+| ← | Collapse a folder or select its parent in Branches, or focus the list beside a preview |
 | Esc | Close a popup or go back one level |
 | Tab / Shift + Tab | Cycle through Changes, History, and Branches |
 | F1 | Open or close the Actions popup |

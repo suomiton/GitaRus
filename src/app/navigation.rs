@@ -54,12 +54,6 @@ impl App {
         if self.expand_directory() {
             return;
         }
-        if self.view == View::Branches
-            && self.branches.error.is_none()
-            && self.branches.toggle_folder()
-        {
-            return;
-        }
         if !self.has_selection() {
             return;
         }
@@ -239,6 +233,12 @@ impl App {
             F(1) => self.popup = Some(Popup::Actions(self.actions(), 0)),
             Char('q') => self.quit = true,
             Esc => self.back(),
+            Left if self.view == View::Branches && self.branches.error.is_none() => {
+                self.branches.collapse_or_parent();
+            }
+            Right if self.view == View::Branches && self.branches.error.is_none() => {
+                self.branches.set_folder_expanded(true);
+            }
             Left | Right
                 if self.focus == Focus::Preview && key.modifiers.contains(KeyModifiers::SHIFT) =>
             {

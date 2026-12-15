@@ -200,21 +200,30 @@ impl BranchList {
         }
     }
 
-    pub fn toggle_folder(&mut self) -> bool {
+    pub fn set_folder_expanded(&mut self, expand: bool) -> bool {
         let Some(BranchRow::Folder { key, expanded, .. }) = self.rows.get(self.selected) else {
             return false;
         };
+        if *expanded == expand {
+            return false;
+        }
         let index = self.selected;
         if self.filter.value.is_empty() {
-            self.folders.insert(key.clone(), !expanded);
-        } else if *expanded {
-            self.search_closed.insert(key.clone());
-        } else {
+            self.folders.insert(key.clone(), expand);
+        } else if expand {
             self.search_closed.remove(key);
+        } else {
+            self.search_closed.insert(key.clone());
         }
         self.rebuild();
         self.selected = index;
         true
+    }
+
+    pub fn collapse_or_parent(&mut self) {
+        if !self.set_folder_expanded(false) {
+            self.parent();
+        }
     }
 
     pub fn parent(&mut self) {

@@ -29,8 +29,8 @@ Use the rounded panels, focused borders, restrained colors, and compact labels o
 | --- | --- |
 | Tab / Shift + Tab | Open the next or previous top-level view. In the search form, move between fields. |
 | ↑ / ↓ | Select a row or menu item. In a patch, scroll lines. |
-| → | Focus the preview when it is visible beside the list. In a single-pane layout, stay on the selected item. |
-| ← | Focus the list when it is visible beside the preview. At the left edge, keep the current selection. |
+| → | In Branches, expand the selected folder. In other views, focus the preview when it is visible beside the list. |
+| ← | In Branches, collapse the selected folder or move to its parent. In other views, focus the list when it is visible beside the preview. |
 | Enter / Esc | Activate the selected item or return. In a text field, arrows edit or navigate the text and Esc returns to browsing. |
 | F1 | Open or close the Actions popup for the current view. |
 | v | Toggle a bordered, full-width Console output panel beneath the current view. It records repository-changing Git commands and their output. Shift + Page Up / Down scrolls its transcript and End resumes live output. |
@@ -65,7 +65,7 @@ History search offers **Commit message** and **Changed lines**, with filters for
 
 ## Branches, remotes, and integration
 
-List local branches and group remote-tracking branches by remote. Nest slash-separated branch names under expandable folders. Enter toggles a folder, Esc selects its parent, and filtering reveals matching branch paths. Keep names such as `origin/main` and `upstream/main` visible in previews and action labels. Show the current branch, its configured upstream, and ahead/behind counts against the last fetched state.
+List local branches and group remote-tracking branches by remote. Nest slash-separated branch names under expandable folders. Up and Down move between visible rows. Right expands a folder. Left collapses an open folder or selects the parent of a branch or closed folder. Filtering reveals matching branch paths. Keep names such as `origin/main` and `upstream/main` visible in previews and action labels. Show the current branch, its configured upstream, and ahead/behind counts against the last fetched state.
 
 Keep the checked-out branch and its configured tracking remote in the header across tabs and dialogs. Show **Remote none** when there is no remote and show the commit ID when HEAD is detached. Moving through the branch list changes only the selection. Enter opens actions for that branch.
 

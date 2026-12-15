@@ -203,9 +203,9 @@ fn navigation_hints(app: &App) -> &'static str {
                 Some(BranchRow::Folder { .. })
             ) =>
         {
-            "Enter toggle folder   Esc parent"
+            "→ expand   ← collapse/parent   ↑↓ select"
         }
-        (Focus::List, View::Branches) => "Enter actions   Esc parent   n create",
+        (Focus::List, View::Branches) => "Enter actions   ← parent   ↑↓ select   n create",
         (Focus::List, View::Changes) => "Enter patch   Shift/F4 section",
     }
 }

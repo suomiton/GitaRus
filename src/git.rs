@@ -93,6 +93,7 @@ pub struct PendingMerge {
 #[derive(Default)]
 pub struct Status {
     pub branch: String,
+    pub oid: String,
     pub local_branch: Option<OsString>,
     pub remote: Option<String>,
     pub tracking: Option<String>,
@@ -102,6 +103,7 @@ pub struct Status {
     pub pending_merge: Option<PendingMerge>,
     pub pending_rebase: Option<crate::rebase::PendingRebase>,
     pub files: Vec<(Side, File)>,
+    pub working_gitlinks: std::collections::BTreeSet<PathBuf>,
 }
 
 impl Status {
@@ -134,7 +136,6 @@ impl Status {
 fn parse_status(bytes: &[u8]) -> Result<Status> {
     let mut records = bytes.split(|&b| b == 0).filter(|r| !r.is_empty());
     let mut result = Status::default();
-    let mut oid = String::new();
     let mut unstaged = Vec::new();
     let mut conflicts = Vec::new();
     while let Some(record) = records.next() {
@@ -151,7 +152,7 @@ fn parse_status(bytes: &[u8]) -> Result<Status> {
         }
         if let Some(hash) = record.strip_prefix(b"# branch.oid ") {
             result.unborn = hash == b"(initial)";
-            oid = string(hash);
+            result.oid = string(hash);
             continue;
         }
         let count = match record[0] {
@@ -189,6 +190,11 @@ fn parse_status(bytes: &[u8]) -> Result<Status> {
             ));
             continue;
         }
+        // Check the index and working modes. A new embedded repository
+        // replacing an ordinary file is a type change, not a dirty submodule.
+        if fields[4] == b"160000" && fields[5] == b"160000" {
+            result.working_gitlinks.insert(name.clone());
+        }
         let old = if record[0] == b'2' {
             Some(path(records.next().context("Missing rename source")?))
         } else {
@@ -218,7 +224,7 @@ fn parse_status(bytes: &[u8]) -> Result<Status> {
     result.files.extend(unstaged);
     result.files.extend(conflicts);
     if result.branch == "(detached)" {
-        result.branch = format!("detached {}", oid.chars().take(10).collect::<String>());
+        result.branch = format!("detached {:.10}", result.oid);
     }
     Ok(result)
 }
@@ -356,6 +362,8 @@ impl Repo {
                 "-c",
                 "log.showSignature=false",
                 "-c",
+                "i18n.logOutputEncoding=UTF-8",
+                "-c",
                 "diff.noprefix=false",
                 "-c",
                 "diff.mnemonicPrefix=false",
@@ -365,14 +373,19 @@ impl Repo {
     }
 
     pub fn status(&self, job: &Job) -> Result<Status> {
-        let mut status = parse_status(&job.bytes(self.cmd(&[
+        self.read_status(job, &["-unormal"])
+    }
+
+    pub(crate) fn read_status(&self, job: &Job, options: &[&str]) -> Result<Status> {
+        let mut cmd = self.cmd(&[
             "status",
             "--porcelain=v2",
             "--branch",
             "--no-ahead-behind",
             "-z",
-            "-unormal",
-        ]))?)?;
+        ]);
+        cmd.args(options);
+        let mut status = parse_status(&job.bytes(cmd)?)?;
         status.pending_rebase = self.pending_rebase(job)?;
         if let Some(branch) = status
             .pending_rebase

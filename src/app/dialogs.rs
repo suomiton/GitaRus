@@ -4,6 +4,26 @@ impl App {
     pub(super) fn popup_key(&mut self, popup: Popup, code: KeyCode) {
         use KeyCode::*;
         match popup {
+            Popup::Copying => self.popup = Some(Popup::Copying),
+            Popup::Ignore(rule, pan) => match code {
+                Esc => {}
+                Enter => self.ignore(rule),
+                _ => {
+                    let delta = match code {
+                        Left => -8,
+                        Right => 8,
+                        _ => 0,
+                    };
+                    let pan = shifted(pan, delta, rule.pattern.len());
+                    self.popup = Some(Popup::Ignore(rule, pan));
+                }
+            },
+            Popup::Stashes(state) => self.stash_key(state, code),
+            Popup::StashReview(op, index) => self.stash_review_key(op, index, code),
+            Popup::Loading(title) => match code {
+                Esc => self.review_task.invalidate(),
+                _ => self.popup = Some(Popup::Loading(title)),
+            },
             Popup::Revert(review, index) => match code {
                 Enter => self.revert(review),
                 Esc => {}

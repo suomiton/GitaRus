@@ -3,15 +3,21 @@ use super::{
     KeyCode, Msg, Popup, RebaseAction, Side, Status, View,
 };
 use crate::branches::Branches;
+use crate::clipboard::Value;
 use crate::reset::{BranchReset, ResetMode};
 #[derive(Clone)]
 pub enum Action {
+    Copy(Value),
     EditFile,
+    Ignore(crate::git::File),
     Index,
     Revert,
     Mark,
     Section,
     Commit,
+    Amend,
+    Stash,
+    Stashes,
     Push,
     Pull,
     Outgoing,
@@ -33,7 +39,9 @@ pub enum Action {
 impl Action {
     pub fn title(&self, app: &App) -> String {
         match self {
+            Self::Copy(value) => format!("Copy {}", value.kind()),
             Self::EditFile => "Open file in editor  ·  e".into(),
+            Self::Ignore(_) => "Ignore in root .gitignore…".into(),
             Self::Index => {
                 if app
                     .changes
@@ -49,6 +57,9 @@ impl Action {
             Self::Revert => "Revert selected changes…  ·  r".into(),
             Self::Section => "Switch file section  ·  Shift / F4".into(),
             Self::Commit => "Commit staged changes…  ·  c".into(),
+            Self::Amend => "Amend last commit…".into(),
+            Self::Stash => "Stash changes…".into(),
+            Self::Stashes => "View stashes…".into(),
             Self::Push => "Push current branch  ·  p".into(),
             Self::Pull => "Pull with rebase  ·  s".into(),
             Self::Outgoing => "View unpushed commits…".into(),
@@ -138,6 +149,7 @@ impl App {
                 }
             }
         }
+        self.copy_actions(&mut actions);
         if self.view == View::History {
             actions.extend([Action::ToggleBranches, Action::ToggleDetails]);
             if self.focused_view() == View::Branches {
@@ -156,6 +168,47 @@ impl App {
         }
         actions.extend([Action::Refresh, Action::Quit]);
         actions
+    }
+
+    fn copy_actions(&self, actions: &mut Vec<Action>) {
+        let file = match self.focused_view() {
+            View::Changes => self.changes.selected().map(|(_, f)| f),
+            View::Files => self.current_file(),
+            View::Branches => {
+                if let Some(branch) = self.branches.branch() {
+                    let mut name = std::ffi::OsString::new();
+                    if let Some(remote) = &branch.remote {
+                        name.push(remote);
+                        name.push("/");
+                    }
+                    name.push(&branch.name);
+                    actions.push(Action::Copy(Value::Branch(name)));
+                }
+                return;
+            }
+            View::History => None,
+        };
+        if let Some(file) = file {
+            actions.push(Action::Copy(Value::Path(file.path.as_os_str().to_owned())));
+        }
+        if self.view.is_history()
+            && let Some(commit) = self.history.active().selected()
+        {
+            actions.push(Action::Copy(Value::Hash(commit.id.clone())));
+        }
+    }
+
+    fn copy(&mut self, value: Value) {
+        self.popup = Some(Popup::Copying);
+        let clipboard = self.clipboard.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = value
+                .copy(clipboard.as_ref())
+                .map(|()| format!("Copied {}", value.kind()))
+                .map_err(crate::error_message);
+            let _ = tx.send(Msg::Copied(result));
+        });
     }
 
     pub(super) fn open_actions(&mut self) {
@@ -262,6 +315,10 @@ impl App {
     }
     pub(super) fn act(&mut self, action: Action) {
         match action {
+            Action::Copy(value) => self.copy(value),
+            Action::Ignore(file) => self.review("Checking .gitignore…", move |repo, job| {
+                crate::ignore::Ignore::review(&repo, job, file).map(|rule| Popup::Ignore(rule, 0))
+            }),
             Action::EditFile => {
                 if let Some((_, file)) = self.changes.selected() {
                     self.changes.pending_editor = Some(file.path.clone());
@@ -273,6 +330,11 @@ impl App {
             Action::Revert => self.review_revert(),
             Action::Mark => self.toggle_mark(),
             Action::Section => self.switch_section(),
+            Action::Stash => self.save_stash(false, Default::default()),
+            Action::Stashes => self.list_stashes(),
+            Action::Amend => self.review("Reading last commit…", |repo, job| {
+                Draft::amend(&repo, job).map(Popup::Commit)
+            }),
             Action::Commit => {
                 if let Some(name) = self
                     .changes
@@ -416,6 +478,15 @@ impl BranchList {
             }
         }
         actions.push(self.create_action(status));
+        if let Some(branch) = selected.filter(|b| b.remote.is_none())
+            && status.and_then(Status::operation_name).is_none()
+            && let Some(name) = branch.name.to_str()
+        {
+            actions.push(Action::Branch(BranchOp::Rename {
+                branch: branch.clone(),
+                name: name.into(),
+            }));
+        }
         if let Some(branch) = switchable {
             actions.push(Action::Branch(BranchOp::Remove(branch.clone())));
         }

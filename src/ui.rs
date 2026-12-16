@@ -12,6 +12,7 @@ use ratatui::widgets::{
 use std::borrow::Cow;
 
 mod startup;
+mod stash;
 pub use startup::draw_setup;
 
 const BORDER: Color = Color::DarkGray;
@@ -134,7 +135,9 @@ pub fn regions(area: Rect, app: &App) -> [Rect; 5] {
         Constraint::Length(
             if (app.view == View::Changes && app.popup.is_none())
                 || (app.console.open
-                    && (app.changes.pending_commit.is_some() || app.pending_branch.is_some()))
+                    && (app.changes.pending_commit.is_some()
+                        || app.changes.pending_stash.is_some()
+                        || app.pending_branch.is_some()))
             {
                 2 + u16::from(
                     app.notice.is_some() && app.view == View::Changes && app.popup.is_none(),
@@ -166,7 +169,17 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
     tabs(f, bar, app.view);
     view_body(f, body, app);
     draw_footer(f, footer, app);
-    draw_popup(f, body, app);
+    // On a short terminal let dialogs borrow space from the tabs and
+    // console. Keep the checkout and the dialog's key hints in view.
+    let popup_area = if body.height < 7 {
+        area.inner(Margin {
+            horizontal: 0,
+            vertical: 1,
+        })
+    } else {
+        body
+    };
+    draw_popup(f, popup_area, app);
     apply_color_preference(f.buffer_mut());
     offset
 }
@@ -350,9 +363,24 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         ""
     };
     let mut footer_text = match &app.popup {
+        Some(Popup::Copying) => " Copying to clipboard…".into(),
+        Some(Popup::Loading(_)) => " Esc cancel".into(),
+        Some(Popup::Ignore(..)) => " Enter append   Esc cancel   ←→ pan rule".into(),
+        Some(Popup::Stashes(s)) => stash::hint(&s.page).into(),
+        Some(Popup::StashReview(op, _)) => match op.as_ref() {
+            crate::stash::Operation::Save { .. } => {
+                " Tab untracked   Enter stash   Esc cancel   ↑↓ files".into()
+            }
+            crate::stash::Operation::Existing { action, .. } => {
+                format!(" Enter {} stash   Esc cancel", action.verb())
+            }
+        },
         Some(Popup::Revert(..)) => " Enter confirm   Esc cancel   ↑↓ review files".into(),
         Some(Popup::StageWarning(..)) => " Enter stage anyway   Esc cancel".into(),
         Some(Popup::DiscardDraft { .. }) => " Enter discard   Esc keep editing".into(),
+        Some(Popup::Commit(draft)) if draft.amend.is_some() => {
+            " Enter amend   F3 newline   Esc cancel".into()
+        }
         Some(Popup::Commit(_)) => " Enter commit   F3 newline   Esc cancel".to_owned(),
         Some(Popup::ChangeError(_)) => " Enter / Esc close".to_owned(),
         Some(Popup::Outgoing(_)) => " ↑↓ scroll   PgUp/PgDn page   Esc close".to_owned(),
@@ -438,6 +466,34 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
 
 fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
     match &app.popup {
+        Some(Popup::Copying) => {}
+        Some(Popup::Ignore(rule, pan)) => {
+            let outer = centered(body, 82, 7);
+            f.render_widget(Clear, outer);
+            let inner = content(f, outer, "Append to root .gitignore", true);
+            let [line, info] =
+                Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
+            f.render_widget(
+                Paragraph::new(rule.pattern.as_str())
+                    .fg(TEAL)
+                    .scroll((0, *pan as u16)),
+                line,
+            );
+            note(
+                f,
+                info,
+                "The selected path stays on disk. The index stays unchanged.",
+                FG,
+            );
+        }
+        Some(Popup::Stashes(s)) => stash::draw(f, body, s),
+        Some(Popup::StashReview(op, index)) => stash::review(f, body, op, *index),
+        Some(Popup::Loading(title)) => {
+            let outer = centered(body, 52, 4);
+            f.render_widget(Clear, outer);
+            let inner = content(f, outer, "Review", true);
+            note(f, inner, title, TEAL);
+        }
         Some(Popup::Revert(review, index)) => revert_dialog(f, body, review, *index),
         Some(Popup::Actions(actions, i)) => {
             let outer = centered(body, 56, actions.len() as u16 + 2);
@@ -812,6 +868,18 @@ fn reset_dialog(f: &mut Frame, area: Rect, reset: &BranchReset, confirm: bool) {
     f.render_widget(paragraph, inner);
 }
 
+fn input_line(f: &mut Frame, area: Rect, prefix: &str, value: &crate::input::TextInput) {
+    let (left, right) = value.parts();
+    let cursor = Line::from(format!("{prefix}{left}")).width();
+    let offset = cursor.saturating_sub(area.width.saturating_sub(1) as usize);
+    f.render_widget(
+        Paragraph::new(format!("{prefix}{left}▏{right}"))
+            .fg(BLUE)
+            .scroll((0, offset.min(u16::MAX as usize) as u16)),
+        area,
+    );
+}
+
 fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
     if let BranchOp::Integrate(op) = &dialog.operation {
         let outer = centered(area, 82, 15);
@@ -838,12 +906,17 @@ fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
     let desc_rows = description
         .line_count(width.saturating_sub(2))
         .min(area.height as usize) as u16;
-    let field_rows = if dialog.input.is_some() { 2 } else { 0 };
+    let field_rows = u16::from(dialog.input.is_some());
     let error_rows = if dialog.error.is_some() { 6 } else { 0 };
     let height = desc_rows.saturating_add(2 + field_rows + error_rows);
     let outer = centered(area, width, height.max(7));
     f.render_widget(Clear, outer);
     let inner = content(f, outer, &dialog.operation.title(), true);
+    let desc_rows = desc_rows.min(
+        inner
+            .height
+            .saturating_sub(field_rows + u16::from(dialog.error.is_some())),
+    );
     let [desc, field, error] = Layout::vertical([
         Constraint::Length(desc_rows),
         Constraint::Length(field_rows),
@@ -852,38 +925,74 @@ fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
     .areas(inner);
     f.render_widget(description, desc);
     if let Some(value) = &dialog.input {
-        let (left, right) = value.parts();
-        note(f, field, &format!("Branch name  {left}▏{right}"), BLUE);
+        input_line(f, field, "Branch name  ", value);
     }
     if let Some(msg) = &dialog.error {
         error_tail(f, error, msg);
     }
 }
 fn commit_dialog(f: &mut Frame, area: Rect, app: &App, draft: &Draft) {
-    let outer = centered(area, 76, if draft.error.is_some() { 17 } else { 12 });
+    let outer = centered(area, 76, if draft.error.is_some() { 19 } else { 14 });
     f.render_widget(Clear, outer);
-    let inner = content(f, outer, "Commit staged changes", true);
-    let [summary, message, error] = Layout::vertical([
-        Constraint::Length(2),
+    let title = match &draft.amend {
+        Some(target) if outer.width < 36 => format!("Amend · {:.12}", target.oid),
+        Some(target) => format!("Amend last commit · {:.12}", target.oid),
+        None => "Commit staged changes".into(),
+    };
+    let inner = content(f, outer, &title, true);
+    let compact = inner.height < 9;
+    let [warning, summary, message, error] = Layout::vertical([
+        Constraint::Length(u16::from(draft.amend.is_some())),
+        Constraint::Length(if compact { 1 } else { 2 }),
         Constraint::Fill(1),
-        Constraint::Length(if draft.error.is_some() { 5 } else { 0 }),
+        Constraint::Length(if draft.error.is_some() {
+            (inner.height / 3).clamp(1, 5)
+        } else {
+            0
+        }),
     ])
     .areas(inner);
-    if let Some(status) = &app.changes.status {
+    let (staged, mut names) = if let Some(target) = &draft.amend {
+        note(f, warning, "Avoid rewriting published history.", GOLD);
+        (
+            target.staged.len(),
+            target
+                .staged
+                .iter()
+                .take(4)
+                .map(File::name)
+                .collect::<Vec<_>>(),
+        )
+    } else if let Some(status) = &app.changes.status {
         let range = status.section(Side::Staged);
-        let staged = range.len();
-        let mut names = status.files[range]
-            .iter()
-            .take(staged.min(4))
-            .map(|(_, f)| f.name())
-            .collect::<Vec<_>>()
-            .join(", ");
-        if staged > 4 {
-            names.push_str(", …");
-        }
-        note(f, summary, &format!("Staged ({staged})  {names}"), TEAL);
+        (
+            range.len(),
+            status.files[range]
+                .iter()
+                .take(4)
+                .map(|(_, f)| f.name())
+                .collect(),
+        )
+    } else {
+        (0, Vec::new())
+    };
+    if staged > names.len() {
+        names.push("…".into());
     }
-    let field = content(f, message, "Commit message", true);
+    if staged == 0 && draft.amend.is_some() {
+        names.push("Message only".into());
+    }
+    note(
+        f,
+        summary,
+        &format!("Staged ({staged})  {}", names.join(", ")),
+        TEAL,
+    );
+    let field = if message.height < 4 {
+        message
+    } else {
+        content(f, message, "Commit message", true)
+    };
     let (left, right) = draft.message.parts();
     let row = left.bytes().filter(|b| *b == b'\n').count();
     let col = Line::from(left.rsplit('\n').next().unwrap_or("")).width();
@@ -1317,6 +1426,24 @@ fn preview(f: &mut Frame, area: Rect, app: &App) {
     let Some(patch) = &app.preview.patch else {
         return note(f, inner, "Reading patch…", DIM);
     };
+    draw_patch(
+        f,
+        inner,
+        patch,
+        app.preview.scroll,
+        app.preview.pan,
+        "F1 · Load more of this patch",
+    );
+}
+
+fn draw_patch(
+    f: &mut Frame,
+    inner: Rect,
+    patch: &crate::git::Patch,
+    scroll: usize,
+    pan: usize,
+    more: &str,
+) {
     if patch.lines.is_empty() {
         return note(f, inner, "No textual changes", DIM);
     }
@@ -1328,7 +1455,7 @@ fn preview(f: &mut Frame, area: Rect, app: &App) {
     let lines = patch
         .lines
         .iter()
-        .skip(app.preview.scroll)
+        .skip(scroll)
         .take(body.height.into())
         .map(|s| {
             let color = if s.starts_with("@@") {
@@ -1346,11 +1473,11 @@ fn preview(f: &mut Frame, area: Rect, app: &App) {
         })
         .collect::<Vec<_>>();
     f.render_widget(
-        Paragraph::new(lines).scroll((0, app.preview.pan.min(u16::MAX as usize) as u16)),
+        Paragraph::new(lines).scroll((0, pan.min(u16::MAX as usize) as u16)),
         body,
     );
     if patch.truncated {
-        note(f, foot, "F1 · Load more of this patch", GOLD);
+        note(f, foot, more, GOLD);
     }
 }
 fn search(f: &mut Frame, area: Rect, form: &Form) {

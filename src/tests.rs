@@ -1052,3 +1052,23 @@ fn remote_deletion_requires_the_full_reviewed_name() {
     key(&mut app, KeyCode::Enter);
     assert!(app.pending_branch.is_some());
 }
+
+mod amend;
+mod clipboard;
+mod everyday;
+mod ignore;
+mod rename;
+mod stash;
+
+fn wait_review(app: &mut App, rx: &Receiver<Msg>) {
+    until(app, rx, |a| !matches!(a.popup, Some(Popup::Loading(_))));
+}
+
+fn short_screen(app: &App) -> String {
+    render(app, 42, 10)
+        .content
+        .chunks(42)
+        .map(row_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}

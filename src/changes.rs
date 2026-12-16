@@ -34,6 +34,52 @@ pub struct Outgoing {
 pub struct Draft {
     pub message: crate::input::TextInput,
     pub error: Option<String>,
+    pub amend: Option<Box<IndexReview>>,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct IndexReview {
+    pub oid: String,
+    pub branch: Option<OsString>,
+    pub staged: Vec<File>,
+    delta: Vec<u8>,
+}
+
+impl IndexReview {
+    pub fn read(repo: &Repo, job: &Job, status: &Status) -> Result<Self> {
+        status.require_idle()?;
+        ensure!(
+            !status.unborn,
+            "Create the first commit before using this action."
+        );
+        ensure!(
+            status.section(Side::Conflicted).is_empty(),
+            "Resolve conflicted files first."
+        );
+        // Raw records include the complete blob IDs and modes, even when a new
+        // edit leaves exactly the same paths and status letters in the list.
+        let delta = job.bytes(repo.cmd(&[
+            "diff",
+            "--cached",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            "-z",
+            &status.oid,
+            "--",
+        ]))?;
+        Ok(Self {
+            oid: status.oid.clone(),
+            branch: status.local_branch.clone(),
+            staged: status.files[status.section(Side::Staged)]
+                .iter()
+                .map(|(_, f)| f.clone())
+                .collect(),
+            delta,
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -173,16 +219,77 @@ impl BranchSync {
 }
 
 impl Draft {
+    pub fn amend(repo: &Repo, job: &Job) -> Result<Self> {
+        let status = repo.status(job)?;
+        let target = IndexReview::read(repo, job, &status)?;
+        let bytes = job.bytes(repo.cmd(&[
+            "show",
+            "-s",
+            "--no-notes",
+            "--encoding=UTF-8",
+            "--format=format:%B",
+            &target.oid,
+            "--",
+        ]))?;
+        let message = std::str::from_utf8(crate::git::trim_lf(&bytes))
+            .context("Cannot edit this commit message as UTF-8")?;
+        Ok(Self {
+            message: message.to_owned().into(),
+            error: None,
+            amend: Some(Box::new(target)),
+        })
+    }
+
+    // A hook can stage corrections before a later hook rejects the commit.
+    // Show the revised index in the same draft and require another Enter.
+    // Never retarget an amend across a checkout or a moved HEAD.
+    pub fn refresh_amend(&mut self, repo: &Repo) -> Result<bool> {
+        let Some(target) = &mut self.amend else {
+            return Ok(false);
+        };
+        let job = Job::default();
+        let status = repo.status(&job)?;
+        if status.oid != target.oid || status.local_branch != target.branch {
+            return Ok(false);
+        }
+        let current = IndexReview::read(repo, &job, &status)?;
+        if current == **target {
+            return Ok(false);
+        }
+        **target = current;
+        Ok(true)
+    }
+
     pub fn commit(&self, repo: &Repo) -> Result<String> {
         ensure!(
             !self.message.value.trim().is_empty(),
             "Enter a commit message"
         );
-        repo.status(&Job::default())?.require_idle()?;
-        let mut cmd = repo.cmd(&["commit", "-m"]);
-        cmd.arg(&self.message.value);
+        let job = Job::default();
+        let status = repo.status(&job)?;
+        status.require_idle()?;
+        // Git labels the supplied bytes with commitEncoding without converting
+        // them. TextInput always provides UTF-8, including for an amended draft.
+        let mut cmd = repo.cmd(&["-c", "i18n.commitEncoding=UTF-8", "commit"]);
+        if let Some(target) = &self.amend {
+            ensure!(
+                IndexReview::read(repo, &job, &status)? == **target,
+                "HEAD or the index changed. Review the commit and staged files again."
+            );
+            cmd.args(["--amend", "--cleanup=verbatim"]);
+            // Rewording an intentionally empty commit leaves its tree empty.
+            if target.delta.is_empty() {
+                cmd.arg("--allow-empty");
+            }
+        }
+        cmd.arg("-m").arg(&self.message.value);
         run_write(cmd)?;
-        Ok("Committed staged changes".into())
+        Ok(if self.amend.is_some() {
+            "Amended last commit"
+        } else {
+            "Committed staged changes"
+        }
+        .into())
     }
 }
 

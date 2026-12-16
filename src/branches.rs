@@ -210,6 +210,10 @@ pub enum BranchOp {
         name: String,
         unborn: bool,
     },
+    Rename {
+        branch: Branch,
+        name: String,
+    },
     Checkout {
         branch: Branch,
         local: OsString,
@@ -226,7 +230,7 @@ pub enum BranchOp {
 impl BranchOp {
     pub fn initial_input(&self) -> Option<String> {
         match self {
-            BranchOp::Create { name, .. } => Some(name.clone()),
+            BranchOp::Create { name, .. } | BranchOp::Rename { name, .. } => Some(name.clone()),
             BranchOp::Checkout { branch, local } if branch.remote.is_some() => {
                 Some(local.to_string_lossy().into_owned())
             }
@@ -236,7 +240,9 @@ impl BranchOp {
     }
     pub fn apply_input(&mut self, value: Option<&str>) -> Result<(), &'static str> {
         match (self, value) {
-            (BranchOp::Create { name, .. }, Some(value)) => value.clone_into(name),
+            (BranchOp::Create { name, .. } | BranchOp::Rename { name, .. }, Some(value)) => {
+                value.clone_into(name)
+            }
             (BranchOp::Checkout { local, .. }, Some(value)) if local.to_string_lossy() != value => {
                 *local = value.into()
             }
@@ -260,6 +266,7 @@ impl BranchOp {
                 remote.as_deref().unwrap_or("all configured remotes")
             ),
             Self::Create { name, .. } => format!("Created and checked out {name}"),
+            Self::Rename { branch, name } => format!("Renamed {} to {name}", branch.display()),
             Self::Checkout { local, .. } => {
                 format!("Checked out {}", local.to_string_lossy())
             }
@@ -313,6 +320,7 @@ impl BranchOp {
             Self::Sync(_) => "Sync branch",
             Self::Fetch(_) => "Fetch branches",
             Self::Create { .. } => "Create branch",
+            Self::Rename { .. } => "Rename local branch",
             Self::Checkout { .. } => "Check out branch",
             Self::Reset(_) => "Revert branch to this commit",
             Self::Integrate(op) => op.title(),
@@ -340,6 +348,11 @@ impl BranchOp {
             Self::Create { base, .. } => format!(
                 "Check out a new local branch starting from {}.",
                 base.as_ref().map_or_else(|| "HEAD".into(), Branch::display)
+            ),
+            Self::Rename { branch, .. } => format!(
+                "Rename {} at {:.10} locally. Published branches stay unchanged.",
+                branch.display(),
+                branch.oid
             ),
             Self::Checkout { branch, .. } if branch.remote.is_some() => {
                 format!("Track {} in a local branch", branch.display())
@@ -387,6 +400,30 @@ impl BranchOp {
                     cmd.arg("--")
                         .arg(base.as_ref().map_or("HEAD", |b| b.oid.as_str()));
                 }
+                run_write(cmd)?;
+                Ok(Some((None, name.into())))
+            }
+            Self::Rename { branch, name } => {
+                ensure!(branch.remote.is_none(), "Select a local branch to rename.");
+                ensure!(
+                    branch.name != OsStr::new(name),
+                    "Enter a different branch name."
+                );
+                valid_name(repo, name.as_ref())?;
+                let job = Job::default();
+                repo.status(&job)?.require_idle()?;
+                ensure!(
+                    repo.branches(&job)?.items.iter().any(|b| {
+                        b.remote.is_none()
+                            && b.reference == branch.reference
+                            && b.oid == branch.oid
+                            && b.current == branch.current
+                            && b.upstream == branch.upstream
+                    }),
+                    "The selected branch changed. Refresh and review it again."
+                );
+                let mut cmd = repo.cmd(&["branch", "-m", "--"]);
+                cmd.arg(&branch.name).arg(name);
                 run_write(cmd)?;
                 Ok(Some((None, name.into())))
             }

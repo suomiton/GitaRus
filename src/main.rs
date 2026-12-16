@@ -2,9 +2,11 @@ mod app;
 mod branch_list;
 mod branches;
 mod changes;
+mod clipboard;
 mod console;
 mod editor;
 mod git;
+mod ignore;
 mod input;
 mod integration;
 mod process;
@@ -13,6 +15,7 @@ mod recovery;
 mod reset;
 mod revert;
 mod startup;
+mod stash;
 mod ui;
 
 use anyhow::{Result, ensure};
@@ -93,6 +96,7 @@ impl Drop for PromptRegion {
 
 fn run_foreground(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     if app.pending_branch.is_none()
+        && app.changes.pending_stash.is_none()
         && app.changes.pending_commit.is_none()
         && app.changes.pending_editor.is_none()
     {
@@ -129,6 +133,8 @@ fn run_foreground(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Res
     } else if let Some(dialog) = app.pending_branch.take() {
         let outcome = dialog.operation.run(&repo);
         app.finish_branch(dialog, outcome);
+    } else if let Some(op) = app.changes.pending_stash.take() {
+        app.finish_stash(op.run(&repo));
     } else if let Some(op) = app.changes.pending_commit.take() {
         let outcome = op.commit(&repo);
         app.finish_change(op, outcome);
@@ -151,7 +157,25 @@ fn run() -> Result<()> {
     if let Some(arg) = std::env::args_os().nth(1) {
         if arg == "--help" || arg == "-h" {
             println!(
-                "GitaRus · Git terminal client\n\nUsage: gitarus\n\nOpen the current Git working tree or set up a new repository in this folder. Tab switches views, F1 opens actions, and v toggles Console output. Enter opens a pane or selection and Esc returns.\n\nIn Changes, x marks a file, x x marks the section, Space stages or unstages, and r reviews a revert. Use e to edit, c to commit, p to push, or s to pull with rebase.\n\nIn History, 1 focuses branches, 2 the graph, and 3 commit details. Use b and d to toggle the side panels, or g on a branch to go to its tip."
+                "GitaRus · Git terminal client
+
+Usage: gitarus
+
+Open the current Git working tree or set up a new repository in this folder.
+Tab switches views, F1 opens actions, and v toggles Console output.
+Enter opens a pane or selection and Esc returns.
+
+In Changes, x marks a file, x x marks the section, Space stages or unstages,
+and r reviews a revert. Use e to edit, c to commit, p to push, or s to pull
+with rebase. Open F1 to amend the last commit, ignore an untracked path,
+stash changes or view stashes. Tab toggles untracked files when saving.
+In the stash list, Enter inspects files and F1 offers Apply, Pop and Drop.
+
+In History, 1 focuses branches, 2 the graph, and 3 commit details. Use b and
+d to toggle the side panels, or g on a branch to go to its tip.
+
+Use F1 in either branch tree to rename a local branch. F1 also offers Copy
+for the selected branch name, full commit hash or repository-relative path."
             );
             return Ok(());
         }

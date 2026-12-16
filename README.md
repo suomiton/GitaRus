@@ -42,7 +42,13 @@ Press `Space` to stage the highlighted file or unstage it from the Staged sectio
 
 Press `r` to revert the highlighted file or all marked files. Review the paths, then press `Enter` to confirm or `Esc` to cancel. In **Unstaged**, tracked files return to their indexed versions. Untracked files are marked **Delete** and are permanently deleted on confirmation. Selecting an untracked folder lists its individual non-ignored files for review. In **Staged**, GitaRus discards the staged edits and preserves separate working-copy edits. Staged additions become untracked. If Git cannot separate overlapping edits, the batch stays intact.
 
+On an untracked file or folder, choose **F1 → Ignore in root .gitignore**. Review the exact rule, using ← and → to see a long path. Press `Enter` to append it or `Esc` to cancel. The rule starts at the repository root and escapes wildcard characters. The selected path stays on disk and the index stays unchanged. Open a folder first to ignore just one file inside it.
+
 Once you have staged changes, press `c` to write a commit message. `F3` inserts a newline for a longer message. You can also paste a multiline message and use ↑ or ↓ to edit another line. Press `Enter` to commit. If you press `Esc` or `Ctrl+C` with a draft open, confirm with `Enter` to discard the message or press `Esc` to keep editing. If Git rejects the commit, you can edit the draft and retry.
+
+Choose **F1 → Amend last commit** to edit the full message of the current commit. Review its ID and staged files before pressing `Enter`. With nothing staged, only the message changes. Unstaged edits stay on disk. Amending rewrites history, so avoid amending a published commit.
+
+If a hook stages corrections and the commit fails, GitaRus keeps your message and updates the staged file summary. Review it before pressing `Enter` again. If HEAD or the branch changed, reopen Amend to review the new commit. GitaRus writes new and amended messages as UTF-8 without changing your repository’s encoding settings.
 
 **Unpushed** sits above the file list and shows commit subjects alongside their short hashes. It compares your branch with the local record of its push destination. Open **F1 → View unpushed commits** to scroll the full list. Once the destination has loaded, press `p` to review the local branch and destination. Press `Enter` to push or `Esc` to cancel. A first push sets upstream tracking when the branch has none.
 
@@ -65,6 +71,34 @@ In the tree, use the arrows to navigate, `s` to filter, `Enter` for checkout, an
 
 **Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. Date fields accept calendar dates such as `2026-03-15` and Git expressions such as `2 weeks ago`. Press `Enter` on any field to search. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
 
+## Stash unfinished work
+
+In **Changes**, choose **F1 → Stash changes**. Type an optional message and review the listed staged and unstaged edits with ↑ and ↓. This covers the whole working tree, regardless of marks. Press `Tab` to include untracked files or leave them out. Edits inside submodules stay in their own working trees. Press `Enter` to save and clear the listed changes, or `Esc` to cancel.
+
+After `git rm --cached`, Git can save the working file and restore the committed version on disk even with untracked files excluded. The review labels these paths **Replaced**. If a folder has replaced a tracked file or a file blocks a tracked folder, move it aside before stashing. GitaRus stops the save to protect its contents.
+
+Choose **F1 → View stashes**. Press `Enter` on a stash to inspect its files, then `Enter` again for a patch. A partially staged file has two entries. Use ↑ and ↓ to scroll, ← and → to pan, and `m` to load more of a long patch. Press `Esc` to go back one level.
+
+In the stash list, open `F1` or use a shortcut. Review the entry and confirm with `Enter`.
+
+- **Apply** (`a`) restores the edits and keeps the stash.
+- **Pop** (`p`) restores the edits and removes the stash on success. If Git reports conflicts, the stash remains available. Review the conflicted files in Changes.
+- **Drop** (`d`) permanently removes the stash without applying it.
+
+Apply and Pop use Git’s `--index` option to restore staged and unstaged edits separately. If a saved untracked path already exists, GitaRus stops before applying any edits. Move the existing path aside and retry. If Git cannot restore the index, the stash stays available. Inspect Changes before trying again.
+
+## Copy a hash, branch name, or path
+
+Open `F1` on a commit in **History**, a branch in either tree, or a file in **Changes** or a commit’s file list. Choose **Copy commit hash**, **Copy branch name**, or **Copy file path**. You get the full value, including any remote prefix or repository-relative directories. For a rename, the copied path is the destination. GitaRus reports an error if it cannot represent the name exactly as UTF-8.
+
+| Platform | Clipboard requirement |
+| --- | --- |
+| Linux | A graphical session with `wl-copy` from `wl-clipboard` on Wayland, or `xclip` or `xsel` on X11. The helper must be on `PATH`. |
+| macOS | The built-in `pbcopy` command and a desktop session. |
+| Windows | Windows PowerShell 5.1 with `Set-Clipboard` and access to the desktop clipboard. |
+
+The clipboard belongs to the machine running GitaRus. In a remote shell, the helper needs access to a graphical session there.
+
 ## See what Git is doing
 
 Press `v` on any tab to open **Console output** across the bottom of the terminal. The panel shows commands that update the working tree, index, history, or refs, along with their output and errors. This includes staging, committing, switching branches, fetching, pulling, and pushing. Each command and its output share a number. Git hooks and credential prompts can still use the terminal.
@@ -80,6 +114,7 @@ In **Branches** and the **History** branch tree, `main ↓2 ↑1` means the upst
 Use ↑ and ↓ to move between visible rows. Press → to expand a folder or ← to collapse it. On a branch or a closed folder, ← selects its parent. Press `Enter` on a branch to open checkout, or `F1` for its actions. Press `s` to search full branch names, including names such as `upstream/feature/ui/buttons`. Search opens matching paths. Press `Enter` to keep the results and `Esc` to clear the filter and restore your folder layout.
 
 - Press `n` or choose **Create branch** to create and check out a local branch at the selected commit. Before the first commit, this names the initial branch. To publish it, choose **Sync branch** on the current branch or press `p` in **Changes**. Confirm the displayed remote and branch. A remote can have any name, such as `team` or `fork`.
+- In either tree, choose **F1 → Rename local branch** on a local branch. Edit the existing name and press `Enter` to confirm or `Esc` to cancel. Git preserves upstream tracking and refuses to overwrite an existing branch. Published names stay unchanged.
 - To switch branches, highlight a branch, press `Enter` to review the checkout, then press `Enter` to confirm. For a remote branch, you can edit the suggested local tracking branch name before confirming.
 - To merge, commit or stash tracked changes, check out the destination branch, highlight a local or fetched source branch, then press `F1` and choose **Merge … into …**. Review the incoming commits and fast-forward status, then press `Enter` to merge or `Esc` to cancel. A remote-tracking source uses its last fetched commit.
 - To rebase, check out the branch whose commits you want to replay, highlight the local or fetched branch to use as its new base, and press `F1`. For example, choose **Rebase feature/login onto upstream/main**. The preview lists the commits Git expects to replay. Press `Enter` to confirm or `Esc` to cancel. Replayed commits get new IDs.

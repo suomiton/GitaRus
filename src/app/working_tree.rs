@@ -97,6 +97,12 @@ impl App {
         });
     }
 
+    pub(super) fn ignore(&mut self, review: crate::ignore::Ignore) {
+        self.write_files("Updating .gitignore…", move |repo, _| {
+            Some(review.append(repo))
+        });
+    }
+
     pub(super) fn update_index(
         &mut self,
         side: Side,
@@ -155,7 +161,13 @@ impl App {
         match result {
             Ok(message) => self.notice = Some(message),
             Err(error) => {
-                draft.error = Some(crate::error_message(error));
+                let mut message = crate::error_message(error);
+                match draft.refresh_amend(&self.repo) {
+                    Ok(true) => message.push_str("\nIndex changed. Review the updated staged files before pressing Enter again."),
+                    Ok(false) => {}
+                    Err(error) => message.push_str(&format!("\nCould not refresh staged files. {error:#}")),
+                }
+                draft.error = Some(message);
                 self.popup = Some(Popup::Commit(draft));
             }
         }
@@ -255,7 +267,7 @@ impl super::ChangesState {
 
     pub(super) fn actions(&self, actions: &mut Vec<super::Action>) {
         use super::Action;
-        if let Some((side, _)) = self.selected() {
+        if let Some((side, file)) = self.selected() {
             actions.extend([
                 Action::Index,
                 Action::Mark,
@@ -264,6 +276,9 @@ impl super::ChangesState {
             ]);
             if *side != Side::Conflicted {
                 actions.push(Action::Revert);
+            }
+            if file.status == "?" {
+                actions.push(Action::Ignore(file.clone()));
             }
         }
         if self
@@ -275,6 +290,14 @@ impl super::ChangesState {
         {
             actions.push(Action::Commit);
         }
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|s| !s.unborn && s.operation_name().is_none())
+        {
+            actions.extend([Action::Amend, Action::Stash]);
+        }
+        actions.push(Action::Stashes);
         actions.extend([Action::Outgoing, Action::Push, Action::Pull]);
     }
     pub(super) fn shortcut(key: KeyCode) -> Option<super::Action> {

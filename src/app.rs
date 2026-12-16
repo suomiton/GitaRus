@@ -3,6 +3,7 @@ mod dialogs;
 mod history;
 mod navigation;
 mod search;
+pub mod stashes;
 mod working_tree;
 
 pub use actions::Action;
@@ -28,7 +29,11 @@ use std::thread;
 type Outcome<T> = Result<T, String>;
 pub enum Msg {
     Console,
+    Copied(Outcome<String>),
     Input(std::io::Result<Event>),
+    Review(u64, Outcome<Popup>),
+    StashFiles(u64, Outcome<Vec<crate::stash::StashedFile>>),
+    StashPatch(u64, Outcome<Patch>),
     IntegrationPreview(u64, Outcome<Vec<String>>),
     CommitBranches(u64, Outcome<Branches>),
     Branches(u64, Outcome<Branches>),
@@ -104,6 +109,11 @@ pub enum Focus {
 }
 
 pub enum Popup {
+    Copying,
+    Loading(&'static str),
+    Ignore(crate::ignore::Ignore, usize),
+    Stashes(Box<stashes::Stashes>),
+    StashReview(Box<crate::stash::Operation>, usize),
     Revert(crate::revert::Revert, usize),
     StageWarning(Vec<File>, String),
     DiscardDraft { draft: Draft, quit: bool },
@@ -132,6 +142,7 @@ pub struct ChangesState {
     outgoing_task: Task,
     outgoing_limit: usize,
     pub pending_commit: Option<Draft>,
+    pub pending_stash: Option<crate::stash::Operation>,
     pub pending_editor: Option<PathBuf>,
 }
 
@@ -174,6 +185,7 @@ pub struct PreviewState {
 }
 
 pub struct App {
+    pub clipboard: std::sync::Arc<dyn crate::clipboard::Clipboard>,
     pub changes: ChangesState,
     pub console: ConsoleState,
     pub history: HistoryState,
@@ -192,12 +204,14 @@ pub struct App {
     integration_task: Task,
     commit_branches_task: Task,
     branches_task: Task,
+    review_task: Task,
     pub quit: bool,
 }
 impl App {
     pub fn new(repo: Repo, tx: Sender<Msg>) -> Self {
         let graph = History::start(1, repo.clone(), tx.clone(), false, None);
         let mut app = Self {
+            clipboard: std::sync::Arc::new(crate::clipboard::System),
             changes: ChangesState {
                 outgoing_limit: 64,
                 ..Default::default()
@@ -232,6 +246,7 @@ impl App {
             integration_task: Task::default(),
             commit_branches_task: Task::default(),
             branches_task: Task::default(),
+            review_task: Task::default(),
             pending_branch: None,
             quit: false,
         };
@@ -368,9 +383,35 @@ impl App {
         }
     }
 
+    fn review(
+        &mut self,
+        title: &'static str,
+        work: impl FnOnce(Repo, &Job) -> Result<Popup> + Send + 'static,
+    ) {
+        self.popup = Some(Popup::Loading(title));
+        self.review_task
+            .start(&self.repo, &self.tx, work, Msg::Review);
+    }
+
     pub fn update(&mut self, msg: Msg) {
         match msg {
             Msg::Console => self.repo.console.acknowledge(),
+            Msg::Copied(result) => {
+                self.popup = None;
+                match result {
+                    Ok(message) => self.notice = Some(message),
+                    Err(error) => self.popup = Some(Popup::ChangeError(error)),
+                }
+            }
+            Msg::Review(id, result) if id == self.review_task.id => {
+                self.popup = Some(result.unwrap_or_else(Popup::ChangeError));
+            }
+            Msg::StashFiles(id, result) if id == self.review_task.id => {
+                self.stash_result(result, |s, files| s.files = Some(files));
+            }
+            Msg::StashPatch(id, result) if id == self.review_task.id => {
+                self.stash_result(result, |s, patch| s.patch = Some(patch));
+            }
             Msg::RevertReview(result) => {
                 self.changes.index_busy = false;
                 self.notice = None;
@@ -562,6 +603,16 @@ impl App {
                     .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
                     .collect();
                 draft.message.insert(&value);
+            }
+            Some(Popup::StashReview(op, _)) => {
+                if let crate::stash::Operation::Save { message, .. } = op.as_mut() {
+                    message.insert(
+                        &value
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .collect::<String>(),
+                    );
+                }
             }
             Some(Popup::BranchFilter { .. } | Popup::BranchAction(_) | Popup::Search(_)) => {
                 for c in value.chars().filter(|c| !c.is_control()) {

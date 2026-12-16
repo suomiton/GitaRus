@@ -59,6 +59,16 @@ Space updates the index for the highlighted file, or for the files marked with x
 
 Unstaging preserves the working copy. Review staged patches in Changes and press c to write a message. The commit dialog summarizes the staged files, accepts a subject and optional body, and submits on Enter. Esc asks before discarding a nonempty draft. A failed hook or signing step keeps the draft available and shows Git’s error.
 
+**Amend last commit** opens the full message and identifies the commit and staged files. Warn about rewriting published history. Permit a message-only amend, preserve the parents and separate unstaged edits, and keep the draft after failure. Require an existing HEAD and no operation in progress. Recheck the checkout, HEAD and staged snapshot on submission. If a hook updates the index before a failure, refresh the staged summary for review without retargeting the draft. Write new and amended messages as UTF-8.
+
+**Ignore in root .gitignore** previews a literal, root-anchored rule for one highlighted untracked file or directory. Keep the existing bytes and newline convention and separate an unterminated final line. Reject duplicate rules, changed destinations, symlinks and newly tracked selections. Leave the selected files and index intact.
+
+**Stash changes** lists staged and unstaged edits, accepts an optional message, and uses Tab to opt into untracked files. Identify working files Git will replace after staged deletions or renames. Block file and directory obstructions, leave submodule working copies alone and verify Git created a new stash before reporting success.
+
+**View stashes** lists local stash entries. Enter drills into the files and bounded patches for the staged, unstaged and untracked versions. Offer Apply, Pop and Drop through F1 and confirm the selected entry. Verify both the stash reference and the object ID immediately before execution. Check untracked destinations before restoring any edits and request index restoration with `--index`. Apply keeps the stash, Pop removes it only on success and Drop permanently removes it. Show conflicts in Changes when Git leaves unmerged entries.
+
+Offer **Copy file path** on working and historical files, **Copy commit hash** in History and **Copy branch name** in both branch trees. Use the complete underlying value, including remote prefixes. Preserve the selection, checkout and index. Report success or an actionable clipboard error. Refuse lossy conversion.
+
 Display unpushed commits above the files and use the local record of the push destination for the comparison. The p shortcut confirms the checked-out branch and its reviewed push destination. The s shortcut confirms the upstream and pulls with rebase with automatic stashing disabled. Git reports any untracked paths that would be overwritten.
 
 ## History and search
@@ -78,6 +88,7 @@ Keep the checked-out branch and its configured tracking remote in the header acr
 | Action | Behavior |
 | --- | --- |
 | Create or switch branch | Create and check out a local branch from the selected commit. Publish it on the first confirmed push to the displayed destination. Check out remote branches through a local tracking branch. Surface Git’s explanation if local edits prevent the switch. |
+| Rename local branch | Prefill the selected name in either tree and validate its replacement. Check the reviewed local ref and tip before a non-forcing rename. Keep the renamed row selected, update the header and tracking details, and leave the remote untouched. |
 | Delete branch | Confirm the selected local or remote target. Use Git’s merged-branch check locally. On a remote, require the user to type the full remote/branch name and require its tip to match the selected remote-tracking commit. |
 | Refresh repository | Reread local status, history, and refs. |
 | Fetch branches | Download from the selected remote or all configured fetch targets. Update remote-tracking refs and refresh the graph. The checked-out branch stays in place. |

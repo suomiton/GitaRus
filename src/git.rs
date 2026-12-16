@@ -284,12 +284,35 @@ const PAGE: usize = 72;
 
 impl Repo {
     pub fn discover(dir: &Path) -> Result<Self> {
+        Self::find(dir)?.context("No Git repository found")
+    }
+
+    pub fn find(dir: &Path) -> Result<Option<Self>> {
         let console = Console::default();
         let mut cmd = GitCommand::new(&console);
-        cmd.current_dir(dir).args(["rev-parse", "--show-toplevel"]);
-        let out = Job::default()
-            .bytes(cmd)
-            .map_err(|e| anyhow::anyhow!("Open GitaRus inside a Git working tree. {e:#}"))?;
+        cmd.current_dir(dir)
+            .env("LC_ALL", "C")
+            .args(["rev-parse", "--show-toplevel"]);
+        // Git also exits 128 for bare repositories, unsafe ownership and broken
+        // worktrees. Only its normal discovery miss should offer initialization.
+        let out = match Job::default().bytes(cmd) {
+            Ok(out) => out,
+            Err(error)
+                if error
+                    .to_string()
+                    .starts_with("fatal: not a git repository (or any ") =>
+            {
+                // Git searches the parents. Protect the exact path that init
+                // would write, including a dangling .git symlink.
+                let marker = dir.join(".git");
+                match std::fs::symlink_metadata(&marker) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(e) => return Err(e.into()),
+                    Ok(_) => bail!("Git could not open the existing {}", marker.display()),
+                }
+            }
+            Err(error) => return Err(error.context("Could not open the Git working tree")),
+        };
         let root = crate::git::trim_lf(&out);
         let root = path(root);
         let mut location = GitCommand::new(&console);
@@ -298,11 +321,11 @@ impl Repo {
             .args(["rev-parse", "--absolute-git-dir"]);
         let file = Job::default().bytes(location)?;
         let git_dir = path(crate::git::trim_lf(&file));
-        Ok(Self {
+        Ok(Some(Self {
             root,
             console,
             git_dir,
-        })
+        }))
     }
 
     pub fn pending_merge(&self, job: &Job) -> Result<Option<PendingMerge>> {

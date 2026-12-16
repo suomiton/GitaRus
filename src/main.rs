@@ -12,6 +12,7 @@ mod rebase;
 mod recovery;
 mod reset;
 mod revert;
+mod startup;
 mod ui;
 
 use anyhow::{Result, ensure};
@@ -150,7 +151,7 @@ fn run() -> Result<()> {
     if let Some(arg) = std::env::args_os().nth(1) {
         if arg == "--help" || arg == "-h" {
             println!(
-                "GitaRus · Git terminal client\n\nUsage: gitarus\n\nRun inside a Git working tree. Tab switches views, F1 opens actions, and v toggles Console output. Enter opens a pane or selection and Esc returns.\n\nIn Changes, x marks a file, x x marks the section, Space stages or unstages, and r reviews a revert. Use e to edit, c to commit, p to push, or s to pull with rebase.\n\nIn History, 1 focuses branches, 2 the graph, and 3 commit details. Use b and d to toggle the side panels, or g on a branch to go to its tip."
+                "GitaRus · Git terminal client\n\nUsage: gitarus\n\nOpen the current Git working tree or set up a new repository in this folder. Tab switches views, F1 opens actions, and v toggles Console output. Enter opens a pane or selection and Esc returns.\n\nIn Changes, x marks a file, x x marks the section, Space stages or unstages, and r reviews a revert. Use e to edit, c to commit, p to push, or s to pull with rebase.\n\nIn History, 1 focuses branches, 2 the graph, and 3 commit details. Use b and d to toggle the side panels, or g on a branch to go to its tip."
             );
             return Ok(());
         }
@@ -159,10 +160,15 @@ fn run() -> Result<()> {
             arg.to_string_lossy()
         );
     }
-    let repo = git::Repo::discover(&std::env::current_dir()?)?;
+    let dir = std::env::current_dir()?;
+    let repo = git::Repo::find(&dir)?;
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
-        "GitaRus needs an interactive terminal."
+        if repo.is_some() {
+            "GitaRus needs an interactive terminal."
+        } else {
+            "No Git repository found. Run GitaRus in an interactive terminal to create one."
+        }
     );
     let mut terminal = ratatui::try_init()?;
     let restore_terminal = std::panic::take_hook();
@@ -173,7 +179,14 @@ fn run() -> Result<()> {
     let result = (|| -> Result<()> {
         input_mode(true)?;
         let (tx, rx) = mpsc::channel();
-        let mut app = App::new(repo, tx.clone());
+        let mut app = if let Some(repo) = repo {
+            App::new(repo, tx.clone())
+        } else {
+            let Some(app) = startup::run(&dir, &mut terminal, &tx)? else {
+                return Ok(());
+            };
+            app
+        };
         let (read_next, permits) = mpsc::channel::<()>();
         thread::spawn(move || {
             while permits.recv().is_ok() {

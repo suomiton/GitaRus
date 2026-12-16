@@ -14,11 +14,17 @@ With Rust and Git installed, build the binary from this checkout:
 cargo install --path . --locked
 ```
 
-Open an existing Git working tree or any of its subdirectories and run:
+In the folder you want to work in, run:
 
 ```sh
 gitarus
 ```
+
+GitaRus opens the existing Git working tree from any subdirectory. If it finds no repository, press `Enter` to set one up in the displayed folder or `Esc` to quit.
+
+The initial branch defaults to Git’s `init.defaultBranch`, or `main` if unset. You can also set an author name and email for this repository and add a URL for `origin`. Leave these fields blank to keep your usual Git identity and skip adding a remote. If you add `origin`, the header still shows **Remote none** until the branch starts tracking a remote branch, usually on its first push.
+
+Use `Tab` or ↑ and ↓ to move between fields. Press `Enter` on **Create repository** to initialize the folder and open **Changes**. Setup leaves existing files untouched and unstaged. It does not create a commit or contact a remote. Press `Esc` before creating to return to the opening screen.
 
 GitaRus uses your terminal’s palette and background. Set `NO_COLOR=1` for monochrome output. A double border identifies the focused pane.
 

@@ -11,6 +11,9 @@ use ratatui::widgets::{
 };
 use std::borrow::Cow;
 
+mod startup;
+pub use startup::draw_setup;
+
 const BORDER: Color = Color::DarkGray;
 const FG: Color = Color::Reset;
 const DIM: Color = Color::Reset;

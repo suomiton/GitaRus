@@ -4,7 +4,9 @@ GitaRus is a lightweight Rust terminal client for reviewing, investigating, and 
 
 ## Opening a repository
 
-Discover the working tree from the current directory using `git rev-parse --show-toplevel`, including when launched inside a linked worktree. Open Changes with the current branch and repository name visible. An empty repository opens ready for its first commit. A detached HEAD shows the checked-out commit. Outside a working tree, print a short explanation and exit.
+Discover the working tree from the current directory using `git rev-parse --show-toplevel`, including when launched inside a linked worktree. Open Changes with the current branch and repository name visible. An empty repository opens ready for its first commit. A detached HEAD shows the checked-out commit.
+
+When Git finds no repository, show the current folder and offer to create a repository or quit. Let the user choose the initial branch, optionally override the local author name and email, and optionally add an origin URL. Initialize only after the user selects **Create repository** and confirms with `Enter`. Open Changes with existing files unstaged. Preserve Git errors for inaccessible or broken repositories.
 
 Draw the interface as soon as the repository is identified. Load status and the first page of history independently. Startup needs only local Git data. Fetching is an explicit action.
 

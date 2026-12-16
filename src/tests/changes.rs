@@ -183,6 +183,33 @@ fn diverged_fork(conflict: bool) -> (Fixture, TempDir, String) {
 }
 
 #[test]
+fn branch_counts_follow_the_push_remote_and_refspec_independently_of_pull() {
+    let (f, _storage, _) = diverged_fork(false);
+    // The local commit is already on the fork, but not on team/trunk.
+    f.git(&["push", "fork", "main:published"]);
+    f.git(&["commit", "--allow-empty", "-qm", "Second local"]);
+    let repo = Repo::discover(f.root()).unwrap();
+    let counts = || {
+        let branches = repo.branches(&Job::default()).unwrap();
+        let main = branches.items.iter().find(|b| b.current).unwrap();
+        (main.incoming, main.outgoing)
+    };
+    assert_eq!(counts(), (Some(1), Some(1)));
+
+    // With no push refspec the app proposes fork/main, even in simple mode.
+    f.git(&["config", "--unset", "remote.fork.push"]);
+    f.git(&["config", "push.default", "simple"]);
+    f.git(&["push", "fork", "main~2:refs/heads/main"]);
+    assert_eq!(counts(), (Some(1), Some(2)));
+    f.git(&["push", "fork", "main"]);
+    assert_eq!(counts(), (Some(1), None));
+
+    f.git(&["config", "--unset", "branch.main.pushRemote"]);
+    f.git(&["config", "push.default", "upstream"]);
+    assert_eq!(counts(), (Some(1), Some(2)));
+}
+
+#[test]
 fn sync_reviews_both_destinations_then_rebases_and_pushes_to_the_fork() {
     let (f, _storage, incoming) = diverged_fork(false);
     let (mut app, rx) = f.app();

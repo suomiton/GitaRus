@@ -97,7 +97,6 @@ pub struct Status {
     pub remote: Option<String>,
     pub tracking: Option<String>,
     pub pull_source: Option<crate::changes::PullSource>,
-    pub divergence: Option<String>,
     pub unborn: bool,
     pub sequence: Option<crate::recovery::Sequence>,
     pub pending_merge: Option<PendingMerge>,
@@ -148,10 +147,6 @@ fn parse_status(bytes: &[u8]) -> Result<Status> {
         }
         if let Some(upstream) = record.strip_prefix(b"# branch.upstream ") {
             result.tracking = Some(label(&string(upstream)));
-            continue;
-        }
-        if let Some(counts) = record.strip_prefix(b"# branch.ab ") {
-            result.divergence = Some(string(counts));
             continue;
         }
         if let Some(hash) = record.strip_prefix(b"# branch.oid ") {
@@ -351,6 +346,7 @@ impl Repo {
             "status",
             "--porcelain=v2",
             "--branch",
+            "--no-ahead-behind",
             "-z",
             "-unormal",
         ]))?)?;

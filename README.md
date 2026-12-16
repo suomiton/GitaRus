@@ -69,6 +69,8 @@ Use `Shift + Page Up` or `Shift + Page Down` to scroll through recent output and
 
 The **Branches** tab shows local branches and each remote in separate trees. It splits branch names at each slash. For example, `feature/ui/buttons` appears as the branch `buttons` inside the folders `feature` and `ui`. The current branch is marked with an asterisk and its folders open on entry.
 
+In **Branches** and the **History** branch tree, `main ↓2 ↑1` means the upstream has two commits missing locally and the local branch has one commit missing from its push destination. The counts use local tracking refs. Choose **F1 → Fetch branches** to update them. Zero counts and unavailable comparisons stay hidden.
+
 Use ↑ and ↓ to move between visible rows. Press → to expand a folder or ← to collapse it. On a branch or a closed folder, ← selects its parent. Press `Enter` on a branch to open checkout, or `F1` for its actions. Press `s` to search full branch names, including names such as `upstream/feature/ui/buttons`. Search opens matching paths. Press `Enter` to keep the results and `Esc` to clear the filter and restore your folder layout.
 
 - Press `n` or choose **Create branch** to create and check out a local branch at the selected commit. Before the first commit, this names the initial branch. To publish it, choose **Sync branch** on the current branch or press `p` in **Changes**. Confirm the displayed remote and branch. A remote can have any name, such as `team` or `fork`.

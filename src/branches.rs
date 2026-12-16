@@ -13,6 +13,8 @@ pub struct Branch {
     pub oid: String,
     pub current: bool,
     pub upstream: OsString,
+    pub incoming: Option<usize>,
+    pub outgoing: Option<usize>,
     pub subject: String,
 }
 
@@ -32,6 +34,14 @@ pub type BranchKey = (Option<String>, OsString);
 pub struct Branches {
     pub remotes: Vec<String>,
     pub items: Vec<Branch>,
+}
+
+// Git omits zero counts and reports a missing tracking ref as "gone".
+fn track_count(track: &[u8], direction: &str) -> Option<usize> {
+    std::str::from_utf8(track)
+        .ok()?
+        .split(", ")
+        .find_map(|part| part.strip_prefix(direction)?.parse().ok())
 }
 
 // Invert the configured fetch mapping so the displayed remote and the branch
@@ -74,17 +84,27 @@ impl Repo {
             .collect::<Vec<_>>();
         remotes.sort();
         let mut specs = Vec::new();
-        let config = self.cmd(&["config", "--null", "--get-regexp", r"^remote\..*\.fetch$"]);
+        let config = self.cmd(&[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^(remote\..*\.fetch|push\.default)$",
+        ]);
         let config = job.read(config, &[0, 1], |mut reader| {
             let mut out = String::new();
             reader.read_to_string(&mut out)?;
             Ok((out, false))
         })?;
         let mut prefixes = vec!["refs/heads".to_owned()];
+        let mut push_upstream = false;
         for record in config.split_terminator('\0') {
             let Some((key, value)) = record.split_once('\n') else {
                 continue;
             };
+            if key == "push.default" {
+                push_upstream = matches!(value, "upstream" | "tracking");
+                continue;
+            }
             let Some((src, dst)) = value.trim_start_matches('+').split_once(':') else {
                 continue;
             };
@@ -106,11 +126,23 @@ impl Repo {
         }
         prefixes.sort();
         prefixes.dedup();
-        let mut cmd = self.cmd(&[
-            "for-each-ref",
-            "--sort=refname",
-            "--format=%(refname)%00%(symref)%00%(objectname)%00%(HEAD)%00%(upstream)%00%(subject)",
-        ]);
+        let mut cmd = self.cmd(&[]);
+        // Match outgoing()'s same-name fallback when Git's default "simple"
+        // leaves %(push) empty, e.g. when pushing to a fork. Explicit push
+        // refspecs still take precedence over push.default.
+        if !push_upstream {
+            cmd.args(["-c", "push.default=current"]);
+        }
+        let counts = if containing.is_none() {
+            "%(upstream:track,nobracket)%00%(push:track,nobracket)"
+        } else {
+            "%00" // The commit checkout menu only needs branch identities.
+        };
+        cmd.env("LC_ALL", "C")
+            .args(["for-each-ref", "--sort=refname"])
+            .arg(format!(
+                "--format=%(refname)%00%(symref)%00%(objectname)%00%(HEAD)%00%(upstream)%00{counts}%00%(subject)"
+            ));
         if let Some(oid) = containing {
             cmd.arg("--contains").arg(oid);
         }
@@ -121,20 +153,33 @@ impl Repo {
             .split(|&b| b == b'\n')
             .filter(|r| !r.is_empty())
         {
-            let fields: Vec<_> = row.splitn(6, |&b| b == 0).collect();
-            ensure!(fields.len() == 6, "Incomplete Git branch record");
-            if !fields[1].is_empty() {
+            let fields: Vec<_> = row.splitn(8, |&b| b == 0).collect();
+            let [
+                reference,
+                symref,
+                oid,
+                head,
+                upstream,
+                pull_track,
+                push_track,
+                subject,
+            ] = fields[..]
+            else {
+                anyhow::bail!("Incomplete Git branch record");
+            };
+            if !symref.is_empty() {
                 continue;
             } // e.g. origin/HEAD
-            let reference = fields[0];
             let entry = |name, remote| Branch {
                 name,
                 remote,
                 reference: path(reference).into_os_string(),
-                oid: String::from_utf8_lossy(fields[2]).into_owned(),
-                current: fields[3] == b"*",
-                upstream: path(fields[4]).into_os_string(),
-                subject: label(&String::from_utf8_lossy(fields[5])),
+                oid: String::from_utf8_lossy(oid).into_owned(),
+                current: head == b"*",
+                upstream: path(upstream).into_os_string(),
+                incoming: track_count(pull_track, "behind "),
+                outgoing: track_count(push_track, "ahead "),
+                subject: label(&String::from_utf8_lossy(subject)),
             };
             if let Some(name) = reference.strip_prefix(b"refs/heads/") {
                 items.push(entry(path(name).into_os_string(), None));

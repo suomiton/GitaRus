@@ -1,6 +1,6 @@
 use crate::app::{App, Field, Focus, Form, Popup, View};
 use crate::branch_list::{BranchDialog, BranchRow};
-use crate::branches::BranchOp;
+use crate::branches::{Branch, BranchOp};
 use crate::changes::Draft;
 use crate::console::Console;
 use crate::git::{Commit, File, Side, label};
@@ -709,38 +709,57 @@ fn branch_list(f: &mut Frame, area: Rect, app: &App) {
                 )
             }
             BranchRow::Branch { index, depth } => {
-                let b = &data.items[*index];
-                let mut line = vec![
-                    text("  ".repeat(*depth), DIM),
-                    text(if b.current { "* " } else { "  " }, GREEN),
-                    text(
-                        label(b.name.to_string_lossy().rsplit('/').next().unwrap()),
-                        if b.current { GREEN } else { FG },
-                    ),
-                ];
-                if b.current
-                    && let Some(s) = &app.changes.status
-                    && let Some(track) = &s.tracking
-                {
-                    line.push(text(
-                        format!("  → {track}  {}", s.divergence.as_deref().unwrap_or("")),
-                        BLUE,
-                    ));
-                } else if !b.upstream.is_empty() {
-                    let upstream = b.upstream.to_string_lossy();
-                    line.push(text(
-                        format!(
-                            "  → {}",
-                            upstream.strip_prefix("refs/remotes/").unwrap_or(&upstream)
-                        ),
-                        BLUE,
-                    ));
-                }
-                line.push(text(format!("  {}  {}", &b.oid[..8], b.subject), DIM));
-                Line::from(line)
+                // draw_rows reserves two cells for the selection cursor.
+                branch_line(
+                    &data.items[*index],
+                    *depth,
+                    usize::from(rows.width.saturating_sub(2)),
+                )
             }
         },
     );
+}
+
+fn branch_line(branch: &Branch, depth: usize, width: usize) -> Line<'static> {
+    let mut line = Line::from(vec![
+        text("  ".repeat(depth), DIM),
+        text(if branch.current { "* " } else { "  " }, GREEN),
+    ]);
+    let name = label(branch.name.to_string_lossy().rsplit('/').next().unwrap());
+    let mut counts = Line::default();
+    if let Some(n) = branch.incoming {
+        counts.push_span(text(format!(" ↓{n}"), GOLD));
+    }
+    if let Some(n) = branch.outgoing {
+        counts.push_span(text(format!(" ↑{n}"), TEAL));
+    }
+
+    // Keep at least four cells of a long name and never clip a count mid-number.
+    let room = width.saturating_sub(line.width());
+    let color = if branch.current { GREEN } else { FG };
+    let count_width = counts.width();
+    if count_width > 0 && count_width + Span::raw(&name).width().min(4) <= room {
+        line.push_span(text(ellipsize(&name, room - count_width), color));
+        line.spans.extend(counts.spans);
+    } else {
+        line.push_span(text(ellipsize(&name, room), color));
+    }
+    if !branch.upstream.is_empty() {
+        let upstream = branch.upstream.to_string_lossy();
+        let track = upstream.strip_prefix("refs/remotes/").unwrap_or(&upstream);
+        let room = width.saturating_sub(line.width() + 4); // "  → "
+        if room < 4 {
+            return line;
+        }
+        line.push_span(text(format!("  → {}", ellipsize(track, room)), BLUE));
+    }
+    if line.width() + 10 <= width {
+        line.push_span(text(
+            format!("  {}  {}", &branch.oid[..8], branch.subject),
+            DIM,
+        ));
+    }
+    line
 }
 
 fn reset_dialog(f: &mut Frame, area: Rect, reset: &BranchReset, confirm: bool) {

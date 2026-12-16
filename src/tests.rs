@@ -618,6 +618,65 @@ fn branch_tab_create_checkout_delete_and_header() {
     assert!(app.view == View::Changes);
 }
 #[test]
+fn branch_trees_show_only_outstanding_commits_by_direction() {
+    use KeyCode::*;
+    let f = Fixture::new();
+    f.git(&["remote", "add", "origin", "."]);
+    f.write("file", "base");
+    let base = f.commit_all("Base");
+    f.git(&["branch", "behind"]);
+    f.git(&["switch", "-qc", "peer"]);
+    f.git(&["commit", "--allow-empty", "-qm", "Remote one"]);
+    f.git(&["commit", "--allow-empty", "-qm", "Remote two"]);
+    f.git(&["switch", "-q", "main"]);
+    f.git(&["commit", "--allow-empty", "-qm", "Local"]);
+    f.git(&["branch", "ahead"]);
+    f.git(&["branch", "even"]);
+    f.git(&["branch", "long-branch-name"]);
+    for (name, tip) in [
+        ("main", "peer"),
+        ("ahead", &base),
+        ("behind", "peer"),
+        ("even", "HEAD"),
+        ("long-branch-name", "peer"),
+    ] {
+        f.git(&["update-ref", &format!("refs/remotes/origin/{name}"), tip]);
+        f.git(&["branch", &format!("--set-upstream-to=origin/{name}"), name]);
+    }
+
+    let (mut app, rx) = f.app();
+    key(&mut app, BackTab);
+    until(&mut app, &rx, |a| a.branches.data.is_some());
+    let tree = screen(&app, 120);
+    for row in [
+        "* main ↓2 ↑1  → origin/main",
+        "ahead ↑1  → origin/ahead",
+        "behind ↓2  → origin/behind",
+        "even  → origin/even",
+        "long-branch-name ↓2 ↑1  → origin/long-branch-name",
+    ] {
+        assert!(tree.contains(row), "{tree}");
+    }
+    // Neither the untracked local branch nor the remote rows get counts.
+    assert_eq!(tree.matches(" ↓2").count(), 3);
+    assert_eq!(tree.matches(" ↑1").count(), 3);
+
+    key(&mut app, BackTab);
+    let compact = screen(&app, 80);
+    assert!(compact.contains("* main ↓2 ↑1"), "{compact}");
+    assert!(compact.contains("long-… ↓2 ↑1"), "{compact}");
+
+    f.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    choose_action(&mut app, |action| {
+        matches!(action, crate::app::Action::Refresh)
+    });
+    until(&mut app, &rx, |a| {
+        a.branches.current().is_some_and(|b| b.incoming.is_none())
+    });
+    assert!(screen(&app, 120).contains("* main  → origin/main"));
+}
+
+#[test]
 fn fetching_from_history_updates_all_remotes_and_keeps_the_graph_scope() {
     use crate::app::Action;
     use KeyCode::*;

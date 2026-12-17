@@ -1,3 +1,4 @@
+use crate::commit_action::{CommitAction, Kind};
 use crate::git::{Repo, label, path};
 use crate::process::{Job, checked, run_write};
 use crate::rebase::{PendingRebase, RebaseAction};
@@ -218,6 +219,7 @@ pub enum BranchOp {
         branch: Branch,
         local: OsString,
     },
+    OnCommit(Box<CommitAction>),
     Reset(Box<crate::reset::BranchReset>),
     Integrate(Box<crate::integration::Integration>),
     RebaseStep(RebaseAction, Box<PendingRebase>),
@@ -231,6 +233,7 @@ impl BranchOp {
     pub fn initial_input(&self) -> Option<String> {
         match self {
             BranchOp::Create { name, .. } | BranchOp::Rename { name, .. } => Some(name.clone()),
+            BranchOp::OnCommit(op) if let Kind::Create(name) = &op.kind => Some(name.clone()),
             BranchOp::Checkout { branch, local } if branch.remote.is_some() => {
                 Some(local.to_string_lossy().into_owned())
             }
@@ -240,6 +243,11 @@ impl BranchOp {
     }
     pub fn apply_input(&mut self, value: Option<&str>) -> Result<(), &'static str> {
         match (self, value) {
+            (BranchOp::OnCommit(op), Some(value)) => {
+                if let Kind::Create(name) = &mut op.kind {
+                    value.clone_into(name);
+                }
+            }
             (BranchOp::Create { name, .. } | BranchOp::Rename { name, .. }, Some(value)) => {
                 value.clone_into(name)
             }
@@ -266,6 +274,7 @@ impl BranchOp {
                 remote.as_deref().unwrap_or("all configured remotes")
             ),
             Self::Create { name, .. } => format!("Created and checked out {name}"),
+            Self::OnCommit(op) => op.success_message(),
             Self::Rename { branch, name } => format!("Renamed {} to {name}", branch.display()),
             Self::Checkout { local, .. } => {
                 format!("Checked out {}", local.to_string_lossy())
@@ -300,6 +309,9 @@ impl BranchOp {
         }
     }
     pub fn show_error_popup(&self) -> bool {
+        if let Self::OnCommit(op) = self {
+            return !matches!(op.kind, Kind::Create(_));
+        }
         matches!(
             self,
             Self::Push(_)
@@ -322,7 +334,8 @@ impl BranchOp {
             Self::Create { .. } => "Create branch",
             Self::Rename { .. } => "Rename local branch",
             Self::Checkout { .. } => "Check out branch",
-            Self::Reset(_) => "Revert branch to this commit",
+            Self::OnCommit(op) => op.kind.title(),
+            Self::Reset(_) => "Reset branch to this commit",
             Self::Integrate(op) => op.title(),
             Self::RebaseStep(action, _) => action.title(),
             Self::Sequence(step, state) => return state.title(*step).into(),
@@ -358,6 +371,7 @@ impl BranchOp {
                 format!("Track {} in a local branch", branch.display())
             }
             Self::Checkout { branch, .. } => format!("Switch working tree to {}", branch.display()),
+            Self::OnCommit(op) => op.description(),
             Self::Reset(reset) => reset.description(),
             Self::Integrate(op) => op.description(),
             Self::RebaseStep(action, state) => action.description(state),
@@ -388,20 +402,8 @@ impl BranchOp {
                 Ok(None)
             }
             Self::Create { base, name, unborn } => {
-                valid_name(repo, name.as_ref())?;
-                let mut cmd = repo.cmd(&["switch", "--no-track", "-c"]);
-                cmd.arg(name);
-                if *unborn {
-                    ensure!(
-                        checked(repo.cmd(&["rev-parse", "--revs-only", "HEAD"]))?.is_empty(),
-                        "HEAD now has a commit. Reopen Create branch to choose its starting point."
-                    );
-                } else {
-                    cmd.arg("--")
-                        .arg(base.as_ref().map_or("HEAD", |b| b.oid.as_str()));
-                }
-                run_write(cmd)?;
-                Ok(Some((None, name.into())))
+                let start = (!unborn).then(|| base.as_ref().map_or("HEAD", |b| b.oid.as_str()));
+                create_branch(repo, name, start)
             }
             Self::Rename { branch, name } => {
                 ensure!(branch.remote.is_none(), "Select a local branch to rename.");
@@ -428,6 +430,7 @@ impl BranchOp {
                 Ok(Some((None, name.into())))
             }
             Self::Checkout { branch, local } => checkout(repo, branch, local),
+            Self::OnCommit(op) => op.run(repo),
             Self::Reset(reset) => reset.run(repo).map(|()| None),
             Self::Sequence(step, state) => state.run(repo, *step).map(|()| None),
             Self::RebaseStep(action, state) => {
@@ -480,9 +483,29 @@ impl BranchOp {
     }
 }
 
+pub(crate) fn create_branch(
+    repo: &Repo,
+    name: &str,
+    start: Option<&str>,
+) -> Result<Option<BranchKey>> {
+    valid_name(repo, name.as_ref())?;
+    let mut cmd = repo.cmd(&["switch", "--no-track", "-c"]);
+    cmd.arg(name).arg("--no-overwrite-ignore");
+    if let Some(start) = start {
+        cmd.arg("--").arg(start);
+    } else {
+        ensure!(
+            checked(repo.cmd(&["rev-parse", "--revs-only", "HEAD"]))?.is_empty(),
+            "HEAD now has a commit. Reopen Create branch to choose its starting point."
+        );
+    }
+    run_write(cmd)?;
+    Ok(Some((None, name.into())))
+}
+
 fn checkout(repo: &Repo, branch: &Branch, local: &OsStr) -> Result<Option<BranchKey>> {
     valid_name(repo, local)?;
-    let mut cmd = repo.cmd(&["switch", "--no-guess"]);
+    let mut cmd = repo.cmd(&["switch", "--no-guess", "--no-overwrite-ignore"]);
     if branch.remote.is_some() {
         let mut local_ref = OsString::from("refs/heads/");
         local_ref.push(local);

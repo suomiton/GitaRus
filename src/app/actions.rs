@@ -4,7 +4,10 @@ use super::{
 };
 use crate::branches::Branches;
 use crate::clipboard::Value;
+use crate::commit_action::{CommitAction, Kind};
 use crate::reset::{BranchReset, ResetMode};
+use std::sync::Arc;
+
 #[derive(Clone)]
 pub enum Action {
     Copy(Value),
@@ -24,6 +27,7 @@ pub enum Action {
     Search,
     ClearSearch,
     Branch(BranchOp),
+    OnCommit(Kind, Arc<crate::git::Commit>),
     CheckingBranches,
     FindBranch,
     Scope,
@@ -65,6 +69,7 @@ impl Action {
             Self::Outgoing => "View unpushed commits…".into(),
             Self::Search => "Search history…".into(),
             Self::CheckingBranches => "Checking branches for this commit…".into(),
+            Self::OnCommit(kind, _) => format!("{}…", kind.title()),
             Self::Branch(BranchOp::Checkout { branch, .. })
                 if app.focused_view() == View::History =>
             {
@@ -135,9 +140,18 @@ impl App {
             View::History | View::Files => {
                 self.history.actions(self.view, &mut actions);
                 if self.view == View::History
-                    && self.history.active().selected().is_some()
+                    && let Some(commit) = self.history.active().selected()
                     && status.and_then(Status::operation_name).is_none()
                 {
+                    let source = Arc::new(commit.clone());
+                    for kind in [
+                        Kind::Checkout,
+                        Kind::Create(String::new()),
+                        Kind::CherryPick,
+                        Kind::Revert,
+                    ] {
+                        actions.push(Action::OnCommit(kind, source.clone()));
+                    }
                     if let Some(data) = &self.branches.data
                         && self.branches.error.is_none()
                         && !self.history.all
@@ -242,26 +256,23 @@ impl App {
             .filter(|b| !b.current && !current.is_some_and(|head| head.upstream == b.reference));
         let checkout =
             |b: &crate::branches::Branch| Action::Branch(self.branches.checkout(b.clone()));
-        let tips: Vec<_> = switchable
+        let mut actions: Vec<_> = switchable
             .clone()
             .filter(|b| b.oid == commit.id)
             .map(checkout)
             .collect();
-        if !tips.is_empty() {
-            return tips;
-        }
         if let Some(current) = current {
             if current.oid != commit.id {
-                return vec![Action::Branch(BranchOp::Reset(Box::new(BranchReset {
+                actions.push(Action::Branch(BranchOp::Reset(Box::new(BranchReset {
                     current: current.clone(),
                     target: commit.clone(),
                     mode: ResetMode::Soft,
-                })))];
+                }))));
             }
-        } else if self.history.all {
+        } else if actions.is_empty() && self.history.all {
             return switchable.map(checkout).collect();
         }
-        Vec::new()
+        actions
     }
 
     pub(super) fn resolve_commit_actions(&mut self, result: super::Outcome<Branches>) {
@@ -384,6 +395,14 @@ impl App {
                 });
             }
             Action::Branch(operation) => self.branch_dialog(operation),
+            Action::OnCommit(kind, commit) => {
+                self.review("Checking commit and checkout…", move |repo, job| {
+                    let review = CommitAction::review(&repo, job, kind, commit)?;
+                    Ok(Popup::BranchAction(BranchDialog::new(BranchOp::OnCommit(
+                        Box::new(review),
+                    ))))
+                })
+            }
             Action::CheckingBranches => {}
             Action::Search => self.popup = Some(Popup::Search(Form::new())),
             Action::ClearSearch => {

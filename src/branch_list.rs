@@ -258,9 +258,17 @@ pub struct BranchDialog {
     pub input: Option<crate::input::TextInput>,
     pub error: Option<String>,
     pub preview: Option<Vec<String>>,
+    pub scroll: std::cell::Cell<u16>,
 }
 
 impl BranchDialog {
+    pub fn revert_message(&self) -> Option<&str> {
+        match &self.operation {
+            BranchOp::Sequence(crate::recovery::Step::Continue, state) => state.revert_message(),
+            _ => None,
+        }
+    }
+
     pub fn new(operation: BranchOp) -> Self {
         let input = operation.initial_input();
         Self {
@@ -268,6 +276,7 @@ impl BranchDialog {
             input: input.map(Into::into),
             error: None,
             preview: None,
+            scroll: std::cell::Cell::new(0),
         }
     }
 

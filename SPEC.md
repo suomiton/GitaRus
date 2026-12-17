@@ -79,6 +79,16 @@ Draw branch and merge lanes beside commit subjects, with refs, author, and date.
 
 History search offers **Commit message** and **Changed lines**, with filters for author, date range, and path. Search the selected history scope, including commits beyond the loaded page. Changed-lines search uses Git’s patch search semantics (`git log -G`). Open a result at the matching file and hunk. For example, searching for `TIMEOUT_SECS` should find the change from 10 to 30 even if the commit message only says “Allow slower requests.” A running search can be cancelled while keeping the graph usable.
 
+### Individual commits
+
+Offer these actions through F1 on the History graph, details and search results. Capture the selected commit ID and subject independently of branch lookup. Recheck the object, checkout and operation state before writing.
+
+- **Check out this commit** explains detached HEAD and switches to that commit without moving a branch. Keep checkout of a containing branch’s tip separate. Warn before leaving unreferenced detached commits and recheck reachability at confirmation.
+- **Create branch here** validates a local name and switches to a new branch at the selected commit, including from detached HEAD. Leave tracking and publication for later.
+- **Cherry-pick onto current branch** and **Revert this commit** show the source and the destination branch and tip. Require a clean, idle checkout of an existing local branch. Reject merges with an explanation about mainline selection and refuse a shallow boundary with missing parents. Protect ignored files during both operations and branch or commit switches.
+- Cherry-pick creates a commit with the selected change. Revert stages its inverse, then asks for confirmation of Git’s prepared message. Recheck the staged content and message before committing. Esc at the message leaves the revert pending in Changes. Keep successful commits and preflight failures in History. Clear an empty revert without resetting working files.
+- **Reset branch to this commit** moves HEAD and the checked-out local branch to an earlier ancestor after verifying the reviewed tip. Default to Soft, which keeps the index and working files. Mixed resets the index and keeps working files. Hard replaces the index and tracked files. Warn about lost edits and possible deletion of obstructing untracked files, and require a second confirmation for Hard.
+
 ## Branches, remotes, and integration
 
 List local branches and group remote-tracking branches by remote. Nest slash-separated branch names under expandable folders. Up and Down move between visible rows. Right expands a folder. Left collapses an open folder or selects the parent of a branch or closed folder. Filtering reveals matching branch paths. Keep names such as `origin/main` and `upstream/main` visible in previews and action labels. Show the current branch, its configured upstream, and ahead/behind counts against the last fetched state.
@@ -102,7 +112,9 @@ If a branch has no upstream, open the source picker for pull. Offer **Set as ups
 
 ### Interrupted operations and conflicts
 
-Read Git’s merge, rebase, cherry-pick, revert, or am state on launch, after commands, and on refresh. A paused operation takes precedence over the normal landing view. Identify the operation, conflicted paths, and current replayed commit where applicable. The user can inspect a conflict, open the file in their editor, review the resolution, and stage it. Offer **Continue** when the index has no unresolved entries, **Abort** for either operation, and **Skip this commit** during a rebase. Pull with rebase enters this same flow. Reopening GitaRus halfway through must recover the available actions from the worktree.
+Read Git’s merge, rebase, cherry-pick, revert, or am state on launch, after commands, and on refresh. A paused operation takes precedence over the normal landing view. Identify the operation, conflicted paths, and current replayed commit where applicable. The user can inspect a conflict, open the file in their editor, review the resolution, and stage it. Offer **Continue** when the index has no unresolved entries, **Abort** for every operation, and **Skip** during rebase, cherry-pick, revert or am. Pull with rebase enters this same flow. Reopening GitaRus halfway through must recover the available actions from the worktree.
+
+Resolve the active cherry-pick and revert refs through Git for both files and reftable repositories. Load recovery on unborn branches. Preserve ticket lines starting with `#` in a cherry-pick message. List staged paths that Skip or Abort can discard, including additions Git can delete. Show any remaining sequence and recheck the queue, index and prepared message before execution. Distinguish an empty pick from a series stopped between steps.
 
 ## Implementation and delivery
 

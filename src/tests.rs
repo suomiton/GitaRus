@@ -954,6 +954,7 @@ fn create_branch_from_a_remote_tip_and_publish_it_on_first_push() {
 }
 
 mod changes;
+mod commit_actions;
 mod history_panes;
 mod revert;
 mod startup;

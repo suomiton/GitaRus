@@ -197,8 +197,9 @@ fn open_reset(app: &mut App) {
 }
 
 #[test]
-fn reset_from_history_preserves_the_index_or_discards_changes_after_confirmation() {
-    for hard in [false, true] {
+fn reset_from_history_distinguishes_head_index_and_working_files() {
+    use crate::reset::ResetMode::{Hard, Mixed, Soft};
+    for mode in [Soft, Mixed, Hard] {
         let f = Fixture::new();
         f.write("file", "base");
         let base = f.commit_all("Base version");
@@ -224,15 +225,28 @@ fn reset_from_history_preserves_the_index_or_discards_changes_after_confirmation
         key(&mut app, Down);
         open_reset(&mut app);
         let dialog = screen(&app, 100);
-        assert!(dialog.contains("▸ Soft reset") && dialog.contains("Hard reset"));
+        assert!(dialog.contains("Reset branch to this commit") && dialog.contains("Move HEAD"));
+        assert!(
+            dialog.contains("▸ Soft reset")
+                && dialog.contains("Mixed reset")
+                && dialog.contains("Hard reset")
+        );
         assert!(
             dialog.contains(&base[..8])
                 && dialog.contains(&tip[..8])
                 && dialog.contains("Base version")
         );
-        if hard {
+        if mode != Soft {
             key(&mut app, Down);
+            assert!(screen(&app, 48).contains("▸ Mixed reset"));
+            assert!(screen(&app, 100).contains("Reset the index"));
+            assert!(short_screen(&app).contains("Lose staged-only edits."));
+        }
+        if mode == Hard {
+            key(&mut app, Down);
+            assert!(short_screen(&app).contains("obstructing untracked files."));
             key(&mut app, Enter);
+            assert!(short_screen(&app).contains("obstructing untracked files."));
             assert!(
                 app.pending_branch.is_none() && screen(&app, 48).contains("Discard all staged")
             );
@@ -245,6 +259,7 @@ fn reset_from_history_preserves_the_index_or_discards_changes_after_confirmation
             );
             open_reset(&mut app);
             key(&mut app, Down);
+            key(&mut app, Down);
             key(&mut app, Enter);
             assert!(matches!(app.popup, Some(Popup::ConfirmHardReset(_))));
         }
@@ -253,11 +268,11 @@ fn reset_from_history_preserves_the_index_or_discards_changes_after_confirmation
         assert_eq!(f.git(&["rev-parse", "HEAD"]), base);
         assert_eq!(
             f.git(&["show", ":file"]),
-            if hard { "base" } else { "index" }
+            if mode == Soft { "index" } else { "base" }
         );
         assert_eq!(
             fs::read_to_string(f.root().join("file")).unwrap(),
-            if hard { "base" } else { "worktree" }
+            if mode == Hard { "base" } else { "worktree" }
         );
         assert_eq!(
             fs::read_to_string(f.root().join("other")).unwrap(),
@@ -286,7 +301,9 @@ fn reviewed_reset_rejects_a_switched_branch_or_moved_tip() {
     key(&mut app, Down);
     open_reset(&mut app);
     key(&mut app, Down);
+    key(&mut app, Down);
     key(&mut app, Enter);
+    assert!(matches!(app.popup, Some(Popup::ConfirmHardReset(_))));
     key(&mut app, Enter);
     let dialog = app.pending_branch.take().unwrap();
     f.git(&["switch", "-qc", "other"]);

@@ -108,9 +108,14 @@ pub enum Focus {
     Branches,
 }
 
+pub enum Loading {
+    Review(&'static str),
+    RevertMessage(Box<crate::commit_action::CommitAction>),
+}
+
 pub enum Popup {
     Copying,
-    Loading(&'static str),
+    Loading(Loading),
     Ignore(crate::ignore::Ignore, usize),
     Stashes(Box<stashes::Stashes>),
     StashReview(Box<crate::stash::Operation>, usize),
@@ -388,7 +393,7 @@ impl App {
         title: &'static str,
         work: impl FnOnce(Repo, &Job) -> Result<Popup> + Send + 'static,
     ) {
-        self.popup = Some(Popup::Loading(title));
+        self.popup = Some(Popup::Loading(Loading::Review(title)));
         self.review_task
             .start(&self.repo, &self.tx, work, Msg::Review);
     }
@@ -464,6 +469,17 @@ impl App {
                 self.resolve_commit_actions(result);
             }
             Msg::Status(id, result) if id == self.changes.status_task.id => {
+                if let Some(Popup::Loading(Loading::RevertMessage(action))) = &self.popup {
+                    self.popup = Some(match &result {
+                        Ok(status) => match action.prepared_revert(status) {
+                            Ok(state) => Popup::BranchAction(BranchDialog::new(
+                                BranchOp::Sequence(crate::recovery::Step::Continue, state),
+                            )),
+                            Err(error) => Popup::ChangeError(crate::error_message(error)),
+                        },
+                        Err(error) => Popup::ChangeError(error.clone()),
+                    });
+                }
                 self.accept_status(result)
             }
             Msg::Page(id, result, done) => self.accept_page(id, result, done),
@@ -569,6 +585,14 @@ impl App {
         }
     }
     pub fn finish_branch(&mut self, mut dialog: BranchDialog, result: Result<Option<BranchKey>>) {
+        if let BranchOp::OnCommit(action) = &dialog.operation
+            && matches!(action.kind, crate::commit_action::Kind::Revert)
+            && result.is_ok()
+        {
+            self.popup = Some(Popup::Loading(Loading::RevertMessage(action.clone())));
+            self.read_status();
+            return;
+        }
         match result {
             Ok(target) => {
                 let message = dialog.operation.success_message();
@@ -583,6 +607,10 @@ impl App {
                 self.branches.select_after = target;
             }
             Err(e) if dialog.operation.show_error_popup() => {
+                if self.view == View::History && e.is::<crate::recovery::Paused>() {
+                    self.show(View::Changes);
+                    self.read_branches();
+                }
                 self.popup = Some(Popup::ChangeError(crate::error_message(e)));
             }
             Err(e) => {

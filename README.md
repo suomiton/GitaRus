@@ -60,16 +60,27 @@ Select a commit to preview its metadata and message. Open it to inspect individu
 
 Press `1` to focus the branch tree on the left, `2` for the graph, or `3` for commit details. Press `b` to hide or show the tree and `d` to hide or show details. The layout stays in place during the session. On a narrow terminal, the focused pane fills the screen.
 
-Select an earlier commit and choose **F1 → Revert branch to this commit** to move the current local branch back with Git reset. This rewrites local history without creating a new commit. Check the branch name and both commit IDs in the dialog. Use ↑ and ↓ to select the mode or `Esc` to cancel.
-
-- **Soft reset** keeps the index and working tree intact. Changes from later commits normally appear as staged changes.
-- **Hard reset** replaces the index and tracked files with the selected commit. It discards staged and unstaged tracked edits and may delete untracked files that obstruct the reset. Press `Enter` again to confirm.
-
-At another branch’s tip, **Checkout branch** opens the normal checkout dialog. In the all-branches graph, selecting a commit outside the current branch’s history offers the branches that contain it. Checkout switches to the chosen branch’s tip.
-
 In the tree, use the arrows to navigate, `s` to filter, `Enter` for checkout, and `F1` for branch actions. Press `g` on a local or remote branch to select its tip in the graph and move focus there. GitaRus leaves search results and opens the all-branches graph if the tip is outside the loaded rows. The checked-out branch stays in place.
 
 **Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. Date fields accept calendar dates such as `2026-03-15` and Git expressions such as `2 weeks ago`. Press `Enter` on any field to search. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
+
+## Work with individual commits
+
+Select a commit in the History graph or search results and press `F1`. Review the commit ID and subject before pressing `Enter`. Press `Esc` to cancel.
+
+- **Check out this commit** switches to the selected commit with a detached HEAD. No branch moves. If you commit while detached, use **Create branch here** on your new tip before switching away. GitaRus warns when leaving commits that would disappear from History.
+- **Create branch here** starts a local branch at the selected commit and switches to it. Enter a new name. Publishing requires a separate push.
+- **Checkout branch** switches to a branch’s tip. This choice appears at other branch tips and, in the all-branches graph, for branches containing a commit outside the current branch’s history.
+- **Cherry-pick onto current branch** applies the selected change as a new commit. Use **Show all branches** to pick a change from another branch.
+- **Revert this commit** stages the inverse change on the current branch. Review Git’s prepared message and staged files, then press `Enter` to commit and stay in History. Pressing `Esc` at this second step leaves the revert staged and opens Changes. An empty revert leaves no pending operation.
+
+Cherry-pick and revert require a clean local branch with no operation in progress. Commit, stash or move any untracked files first. If an ignored file blocks a switch, cherry-pick or revert, move it aside before retrying. For a merge commit, use Git directly to specify the mainline parent. At the boundary of a shallow clone, fetch the missing history before applying or reverting the commit.
+
+Choose **Reset branch to this commit** on an earlier commit to move the current local branch and HEAD back to it. This rewrites local history without creating a new commit. Check the branch name and both commit IDs. Use ↑ and ↓ to select the mode or `Esc` to cancel.
+
+- **Soft reset** is the default. It keeps the index and working tree intact. Changes from later commits normally appear as staged changes.
+- **Mixed reset** replaces the index with the selected commit and keeps working files intact. Changes present only in the index are lost.
+- **Hard reset** replaces the index and tracked files with the selected commit. It discards staged and unstaged tracked edits and may delete untracked files that obstruct the reset. Press `Enter` again to confirm.
 
 ## Stash unfinished work
 
@@ -120,7 +131,8 @@ Use ↑ and ↓ to move between visible rows. Press → to expand a folder or �
 - To rebase, check out the branch whose commits you want to replay, highlight the local or fetched branch to use as its new base, and press `F1`. For example, choose **Rebase feature/login onto upstream/main**. The preview lists the commits Git expects to replay. Press `Enter` to confirm or `Esc` to cancel. Replayed commits get new IDs.
 - If a rebase pauses, resolve conflicts and stage the files with `Space` in **Changes**. Press `F1` in Changes or Branches and choose **Continue rebase**, **Skip this commit**, or **Abort rebase**. These actions also work after a pull with rebase or after reopening GitaRus.
 - If a merge pauses on conflicts, resolve the files in your editor and stage them with `Space` in **Changes**. Open `F1` in Changes or Branches and choose **Continue merge** to use the prepared merge message, or **Abort merge** to abandon the merge. These actions are also available after reopening the repository.
-- For an interrupted cherry-pick, revert, or `git am`, open `F1` in Changes or Branches to continue, skip the current step, or abort. Stage resolved files before continuing.
+- For an interrupted cherry-pick, revert, or `git am`, open `F1` in Changes or Branches to continue, skip the current step, or abort. Stage resolved files before continuing. Use ↑ and ↓ to review the paths and any remaining series. **Abort and Skip can discard unrelated staged edits and delete newly staged files.** Save that work separately first.
+- Continue can commit the remaining steps in a series started outside GitaRus. If Git stopped between steps without an active commit, GitaRus blocks Continue because Git could drop the first queued commit. Save local edits and inspect the series with Git. For a single empty cherry-pick, use Skip to leave the branch unchanged.
 - **Delete branch** names the target before you confirm. For a remote branch, type the full name shown, such as `origin/topic`. Local deletion uses Git’s merged-branch check. Remote deletion checks that the server’s branch still points to the commit you reviewed.
 - **Refresh repository** rereads the working tree, index, history, and refs from the local repository.
 - **Fetch branches** downloads commits and updates remote-tracking branches. Select a remote or one of its branches to fetch from it. From a local branch, Fetch contacts all configured fetch targets. Your checked-out branch stays in place.

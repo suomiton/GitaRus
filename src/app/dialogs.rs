@@ -20,9 +20,12 @@ impl App {
             },
             Popup::Stashes(state) => self.stash_key(state, code),
             Popup::StashReview(op, index) => self.stash_review_key(op, index, code),
-            Popup::Loading(title) => match code {
-                Esc => self.review_task.invalidate(),
-                _ => self.popup = Some(Popup::Loading(title)),
+            Popup::Loading(task) => match code {
+                Esc => match task {
+                    super::Loading::Review(_) => self.review_task.invalidate(),
+                    super::Loading::RevertMessage(_) => self.show(View::Changes),
+                },
+                _ => self.popup = Some(Popup::Loading(task)),
             },
             Popup::Revert(review, index) => match code {
                 Enter => self.revert(review),
@@ -132,7 +135,12 @@ impl App {
     fn branch_dialog_key(&mut self, mut dialog: BranchDialog, code: KeyCode) {
         use KeyCode::*;
         match code {
-            Esc => self.integration_task.invalidate(),
+            Esc => {
+                self.integration_task.invalidate();
+                if self.view == View::History && dialog.revert_message().is_some() {
+                    self.show(View::Changes);
+                }
+            }
             Enter if matches!(&dialog.operation, BranchOp::Reset(reset) if reset.mode == ResetMode::Hard) =>
             {
                 self.popup = Some(Popup::ConfirmHardReset(dialog));
@@ -153,14 +161,29 @@ impl App {
             }
             code => {
                 if let BranchOp::Reset(reset) = &mut dialog.operation {
-                    match code {
-                        Up | Left => reset.mode = ResetMode::Soft,
-                        Down | Right => reset.mode = ResetMode::Hard,
-                        _ => {}
-                    }
+                    let delta = match code {
+                        Up | Left => -1,
+                        Down | Right => 1,
+                        _ => 0,
+                    };
+                    let modes = ResetMode::MODES;
+                    let index = modes.iter().position(|&mode| mode == reset.mode).unwrap();
+                    reset.mode = modes[shifted(index, delta, modes.len())];
                 }
                 if let Some(value) = &mut dialog.input {
                     value.key(code);
+                }
+                if matches!(dialog.operation, BranchOp::Sequence(..)) {
+                    let scroll = dialog.scroll.get();
+                    dialog.scroll.set(match code {
+                        Up => scroll.saturating_sub(1),
+                        Down => scroll.saturating_add(1),
+                        PageUp => scroll.saturating_sub(5),
+                        PageDown => scroll.saturating_add(5),
+                        Home => 0,
+                        End => u16::MAX,
+                        _ => scroll,
+                    });
                 }
                 self.popup = Some(Popup::BranchAction(dialog));
             }

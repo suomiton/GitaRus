@@ -6,7 +6,20 @@ use anyhow::{Context, Result, ensure};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ResetMode {
     Soft,
+    Mixed,
     Hard,
+}
+
+impl ResetMode {
+    pub const MODES: [Self; 3] = [Self::Soft, Self::Mixed, Self::Hard];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Soft => "Soft reset",
+            Self::Mixed => "Mixed reset",
+            Self::Hard => "Hard reset",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -19,10 +32,10 @@ pub struct BranchReset {
 impl BranchReset {
     pub fn description(&self) -> String {
         format!(
-            "Move {} from {} to {}",
-            self.current.display(),
+            "Move HEAD {} → {} · {}",
             &self.current.oid[..8],
-            &self.target.id[..8]
+            &self.target.id[..8],
+            self.current.display()
         )
     }
 
@@ -46,6 +59,7 @@ impl BranchReset {
         checked(ancestor).context("The selected commit must be an ancestor of the branch tip")?;
         let mode = match self.mode {
             ResetMode::Soft => "--soft",
+            ResetMode::Mixed => "--mixed",
             ResetMode::Hard => "--hard",
         };
         let mut command = repo.cmd(&["reset", mode]);

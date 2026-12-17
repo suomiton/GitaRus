@@ -388,6 +388,12 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         Some(Popup::Search(_)) => " Tab next field   Enter search   Esc close".to_owned(),
         Some(Popup::BranchFilter { .. }) => " Type to filter   Enter apply   Esc cancel".to_owned(),
         Some(Popup::ConfirmHardReset(_)) => " Enter HARD reset   Esc cancel".into(),
+        Some(Popup::BranchAction(dialog)) if dialog.revert_message().is_some() => {
+            " Enter commit  Esc leave staged  ↑↓ scroll".into()
+        }
+        Some(Popup::BranchAction(dialog)) if matches!(dialog.operation, BranchOp::Sequence(..)) => {
+            " Enter confirm  Esc cancel  ↑↓ scroll".into()
+        }
         Some(Popup::BranchAction(dialog)) if matches!(dialog.operation, BranchOp::Reset(_)) => {
             " ↑↓ mode   Enter select   Esc cancel".into()
         }
@@ -488,7 +494,11 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
         }
         Some(Popup::Stashes(s)) => stash::draw(f, body, s),
         Some(Popup::StashReview(op, index)) => stash::review(f, body, op, *index),
-        Some(Popup::Loading(title)) => {
+        Some(Popup::Loading(task)) => {
+            let title = match task {
+                crate::app::Loading::Review(title) => *title,
+                crate::app::Loading::RevertMessage(_) => "Reading revert message…",
+            };
             let outer = centered(body, 52, 4);
             f.render_widget(Clear, outer);
             let inner = content(f, outer, "Review", true);
@@ -554,7 +564,7 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
                     matches!(app.popup, Some(Popup::ConfirmHardReset(_))),
                 );
             } else {
-                branch_dialog(f, body, dialog);
+                branch_dialog(f, body, dialog, app.changes.status.as_ref());
             }
         }
         Some(Popup::BranchFilter { .. }) => {}
@@ -825,33 +835,51 @@ fn reset_dialog(f: &mut Frame, area: Rect, reset: &BranchReset, confirm: bool) {
     let title = if confirm {
         "Confirm hard reset"
     } else {
-        "Revert branch to this commit"
+        "Reset branch to this commit"
     };
     let width = area.width.min(76);
     let inner_width = width.saturating_sub(2);
-    let mut lines = vec![
-        Line::from(text(reset.description(), BLUE).bold()),
-        Line::from(ellipsize(&reset.target.subject, usize::from(inner_width))),
-        Line::default(),
-    ];
+    let compact = area.height < 10;
+    let description = reset.description();
+    let heading = if compact {
+        ellipsize(&description, inner_width.into())
+    } else {
+        Cow::Borrowed(description.as_str())
+    };
+    let mut lines = vec![Line::from(text(heading, BLUE).bold())];
+    if !compact || confirm || reset.mode != ResetMode::Hard {
+        lines.push(Line::from(ellipsize(
+            &reset.target.subject,
+            inner_width.into(),
+        )));
+    }
     if !confirm {
-        for (mode, name, color) in [
-            (ResetMode::Soft, "Soft reset", TEAL),
-            (ResetMode::Hard, "Hard reset", RED),
-        ] {
-            lines.push(if reset.mode == mode {
-                Line::from(text(format!("▸ {name} "), color).bold().reversed())
+        let mut choices = Line::default();
+        for mode in ResetMode::MODES {
+            let name = if inner_width < 40 {
+                mode.name().trim_end_matches(" reset")
             } else {
-                Line::from(format!("  {name}"))
+                mode.name()
+            };
+            let color = match mode {
+                ResetMode::Soft => TEAL,
+                ResetMode::Mixed => GOLD,
+                ResetMode::Hard => RED,
+            };
+            choices.push_span(if reset.mode == mode {
+                text(format!("▸ {name} "), color).bold().reversed()
+            } else {
+                Span::raw(format!("  {name} "))
             });
         }
-        lines.push(Line::default());
+        lines.push(choices);
     }
     lines.push(Line::from(match reset.mode {
-        ResetMode::Soft => text("Move the branch only. Keep the index and working tree intact.", FG),
-        ResetMode::Hard => text("Discard all staged and unstaged tracked changes. Untracked files in the way may be deleted.", RED).bold(),
+        ResetMode::Soft => text("Keep the index and working files.", FG),
+        ResetMode::Mixed => text("Reset the index to this commit. Keep working files. Lose staged-only edits.", GOLD),
+        ResetMode::Hard => text("Discard all staged and unstaged edits. Reset the index and tracked files. May delete obstructing untracked files.", RED).bold(),
     }));
-    if confirm {
+    if confirm && !compact {
         lines.push(Line::from(text(
             "Press Enter to run git reset --hard.",
             GOLD,
@@ -880,7 +908,35 @@ fn input_line(f: &mut Frame, area: Rect, prefix: &str, value: &crate::input::Tex
     );
 }
 
-fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
+fn branch_dialog(
+    f: &mut Frame,
+    area: Rect,
+    dialog: &BranchDialog,
+    status: Option<&crate::git::Status>,
+) {
+    if let BranchOp::Sequence(step, state) = &dialog.operation {
+        let outer = centered(area, 76, 14);
+        f.render_widget(Clear, outer);
+        let inner = content(f, outer, &state.title(*step), true);
+        let body = if dialog.revert_message().is_some() {
+            let [hint, body] =
+                Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
+            f.render_widget(text("After Esc use F1 → Continue or Abort.", GOLD), hint);
+            body
+        } else {
+            inner
+        };
+        let paragraph = Paragraph::new(state.description(*step)).wrap(Wrap { trim: false });
+        let max = paragraph
+            .line_count(body.width)
+            .saturating_sub(body.height as usize)
+            .min(u16::MAX as usize) as u16;
+        // Clamp the stored position too so Up responds immediately at the end.
+        let offset = dialog.scroll.get().min(max);
+        dialog.scroll.set(offset);
+        f.render_widget(paragraph.scroll((offset, 0)), body);
+        return;
+    }
     if let BranchOp::Integrate(op) = &dialog.operation {
         let outer = centered(area, 82, 15);
         f.render_widget(Clear, outer);
@@ -900,7 +956,17 @@ fn branch_dialog(f: &mut Frame, area: Rect, dialog: &BranchDialog) {
         return;
     }
     let width = area.width.min(76);
-    let description = Paragraph::new(dialog.operation.description())
+    let mut description = dialog.operation.description();
+    if matches!(
+        dialog.operation,
+        BranchOp::Checkout { .. } | BranchOp::Create { base: Some(_), .. }
+    ) && let Some(status) = status
+        && status.local_branch.is_none()
+        && !status.unborn
+    {
+        description.push_str(&format!("\nBefore leaving detached HEAD {:.10}, create a branch there to keep any unreferenced commits.", status.oid));
+    }
+    let description = Paragraph::new(description)
         .fg(FG)
         .wrap(Wrap { trim: false });
     let desc_rows = description

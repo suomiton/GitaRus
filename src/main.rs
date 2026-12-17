@@ -3,6 +3,7 @@ mod branch_list;
 mod branches;
 mod changes;
 mod clipboard;
+mod commit_action;
 mod console;
 mod editor;
 mod git;
@@ -173,6 +174,10 @@ In the stash list, Enter inspects files and F1 offers Apply, Pop and Drop.
 
 In History, 1 focuses branches, 2 the graph, and 3 commit details. Use b and
 d to toggle the side panels, or g on a branch to go to its tip.
+On a commit, F1 offers detached checkout, creating a branch here,
+cherry-pick and revert. Review the revert message before committing.
+Reset to an earlier commit with Soft, Mixed or Hard. Hard asks twice.
+If Git pauses, open F1 in Changes to continue, skip or abort.
 
 Use F1 in either branch tree to rename a local branch. F1 also offers Copy
 for the selected branch name, full commit hash or repository-relative path."

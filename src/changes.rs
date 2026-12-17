@@ -56,9 +56,23 @@ impl IndexReview {
             status.section(Side::Conflicted).is_empty(),
             "Resolve conflicted files first."
         );
-        // Raw records include the complete blob IDs and modes, even when a new
-        // edit leaves exactly the same paths and status letters in the list.
-        let delta = job.bytes(repo.cmd(&[
+        Ok(Self {
+            oid: status.oid.clone(),
+            branch: status.local_branch.clone(),
+            staged: status.files[status.section(Side::Staged)]
+                .iter()
+                .map(|(_, f)| f.clone())
+                .collect(),
+            delta: repo.staged_delta(job, Some(&status.oid))?,
+        })
+    }
+}
+
+impl Repo {
+    // Raw records include the complete blob IDs and modes, even when a new
+    // edit leaves exactly the same paths and status letters in the list.
+    pub fn staged_delta(&self, job: &Job, oid: Option<&str>) -> Result<Vec<u8>> {
+        let mut cmd = self.cmd(&[
             "diff",
             "--cached",
             "--raw",
@@ -67,18 +81,10 @@ impl IndexReview {
             "--no-ext-diff",
             "--ignore-submodules=none",
             "-z",
-            &status.oid,
-            "--",
-        ]))?;
-        Ok(Self {
-            oid: status.oid.clone(),
-            branch: status.local_branch.clone(),
-            staged: status.files[status.section(Side::Staged)]
-                .iter()
-                .map(|(_, f)| f.clone())
-                .collect(),
-            delta,
-        })
+        ]);
+        // Without a revision Git compares against the empty tree on an unborn branch.
+        cmd.args(oid).arg("--");
+        job.bytes(cmd)
     }
 }
 

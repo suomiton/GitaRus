@@ -1,4 +1,5 @@
 mod app;
+mod blame;
 mod branch_list;
 mod branches;
 mod changes;
@@ -6,10 +7,12 @@ mod clipboard;
 mod commit_action;
 mod console;
 mod editor;
+mod file_history;
 mod git;
 mod ignore;
 mod input;
 mod integration;
+mod patch_selection;
 mod process;
 mod rebase;
 mod recovery;
@@ -107,7 +110,8 @@ fn run_foreground(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Res
     let frame = terminal.draw(|f| {
         ui::draw(f, app);
     })?;
-    let [_, _, _, panel, footer] = ui::regions(frame.area, app);
+    let screen = frame.area;
+    let [_, _, _, panel, footer] = ui::regions(screen, app);
     let mut repo = app.repo.clone();
     terminal.show_cursor()?;
     input_mode(false)?;
@@ -118,7 +122,7 @@ fn run_foreground(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Res
     {
         crossterm::terminal::disable_raw_mode()?;
         repo.console.output = WriteOutput::Panel(std::sync::Arc::new(std::sync::Mutex::new(
-            ui::LiveConsole::new(panel),
+            ui::LiveConsole::new(screen, panel),
         )));
         Some(PromptRegion::enter(footer)?)
     } else {
@@ -163,6 +167,7 @@ fn run() -> Result<()> {
 Usage: gitarus
 
 Open the current Git working tree or set up a new repository in this folder.
+Minimum width is 500 pixels, or 60 columns if pixel size is unavailable.
 Tab switches views, F1 opens actions, and v toggles Console output.
 Enter opens a pane or selection and Esc returns.
 
@@ -171,6 +176,14 @@ and r reviews a revert. Use e to edit, c to commit, p to push, or s to pull
 with rebase. Open F1 to amend the last commit, ignore an untracked path,
 stash changes or view stashes. Tab toggles untracked files when saving.
 In the stash list, Enter inspects files and F1 offers Apply, Pop and Drop.
+
+Press h on a modified file to select hunks. Use l for lines, x to anchor
+a range and h for the whole hunk. Space stages or unstages the highlighted
+changes. Use r to review a discard and Esc to cancel.
+
+Use F1 on a commit or branch to mark a comparison base, then F1 on the
+second selection to compare. On a file, F1 opens file history or blame.
+Enter on a committed blame line jumps to History. Esc returns to the line.
 
 In History, 1 focuses branches, 2 the graph, and 3 commit details. Use b and
 d to toggle the side panels, or g on a branch to go to its tip.
@@ -216,29 +229,39 @@ for the selected branch name, full commit hash or repository-relative path."
             };
             app
         };
-        let (read_next, permits) = mpsc::channel::<()>();
+        let (read_next, permits) = mpsc::channel::<ui::Window>();
         thread::spawn(move || {
-            while permits.recv().is_ok() {
-                let input = event::read();
+            while let Ok(window) = permits.recv() {
+                let input = window.read();
                 let failed = input.is_err();
                 if tx.send(Msg::Input(input)).is_err() || failed {
                     break;
                 }
             }
         });
-        read_next.send(())?;
+        let mut reading = false;
         while !app.quit {
-            let mut offset = 0;
-            terminal.draw(|f| offset = ui::draw(f, &app))?;
+            let mut offset = app.console.offset;
+            let can_quit = match &app.popup {
+                Some(app::Popup::Commit(draft)) => draft.message.value.is_empty(),
+                Some(app::Popup::DiscardDraft { .. }) => false,
+                _ => true,
+            };
+            let window = ui::Window::draw(&mut terminal, can_quit, |f| offset = ui::draw(f, &app))?;
             app.console.offset = offset;
+            if !reading && !app.changes.index_busy {
+                read_next.send(window)?;
+                reading = true;
+            }
             let first = app.next_message(&rx)?;
             for msg in std::iter::once(first).chain(rx.try_iter()).take(128) {
                 match msg {
                     Msg::Input(event) => {
-                        match event? {
-                            Event::Key(key) => app.key(key),
-                            Event::Paste(value) => app.paste(&value),
-                            Event::FocusGained
+                        reading = false;
+                        match window.input(event?) {
+                            Some(Event::Key(key)) => app.key(key),
+                            Some(Event::Paste(value)) => app.paste(&value),
+                            Some(Event::FocusGained)
                                 if app.view == app::View::Changes && app.popup.is_none() =>
                             {
                                 app.read_status()
@@ -246,15 +269,8 @@ for the selected branch name, full commit hash or repository-relative path."
                             _ => {}
                         }
                         run_foreground(&mut app, &mut terminal)?;
-                        if !app.quit && !app.changes.index_busy {
-                            read_next.send(())?;
-                        }
                         // Paint the result of a key before accepting another confirmation.
                         break;
-                    }
-                    done @ (Msg::Index(..) | Msg::StageWarning(..) | Msg::RevertReview(..)) => {
-                        app.update(done);
-                        read_next.send(())?;
                     }
                     msg => app.update(msg),
                 }

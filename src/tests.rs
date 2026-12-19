@@ -1073,3 +1073,6 @@ fn short_screen(app: &App) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+mod investigate;
+mod layout;
+mod partial;

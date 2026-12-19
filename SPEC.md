@@ -14,6 +14,10 @@ Draw the interface as soon as the repository is identified. Load status and the 
 
 Use the rounded panels, focused borders, restrained colors, and compact labels of [appi-dashboard](https://github.com/suomiton/appi-dashboard). Take split panes and a persistent status line from Neovim. Use arrow keys throughout. In a wide terminal, keep the list and its preview visible together. In a narrow terminal, give the focused pane the available width.
 
+Below 500 pixels wide, replace the interface, including repository setup, with a prompt to widen the terminal. Use a minimum of 60 columns when the terminal reports no pixel width. Ignore commands and pasted text for the hidden view. Restore the current selection and any open dialog as soon as the window is wide enough.
+
+Use the same padding for every pane, dialog and console panel. Reserve one cell on each side when the terminal is at least 44 columns wide and one row above and below when it is at least 22 rows tall. Resizing an individual pane or changing focus keeps that spacing intact.
+
 ```text
  GitaRus   appi-dashboard       Branch main       Remote origin
  [Changes]   History   Branches
@@ -55,6 +59,12 @@ Moving the highlight updates the preview. Repository actions have context-specif
 
 A partially staged file appears in both lists. Each row opens its own patch. Show old and new paths for renames and an explicit file-change summary for binary files. Preserve the selected path across refreshes when it still exists.
 
+Offer **Select hunks or lines** with F1 or `h` on a modified text file. Use ↑ and ↓ for hunks, `l` for changed lines, `x` to anchor or clear a contiguous range in the hunk and `h` to return to whole hunks. Highlight the exact changes. Space updates only the index. The `r` confirmation shows what will be lost on disk and, for staged selections, in the index. Esc cancels.
+
+Use complete raw diff bytes, preserve context, tabs, line endings and missing final newlines, and recalculate both sets of hunk coordinates. Recheck the checkout, selected file, side and source versions before applying. Refuse an incomplete patch, unsafe overlap or unsupported file type with an explanation. Keep file actions available outside selection mode. Never expand a failed selection to the whole file.
+
+Before any partial discard, verify that Git’s checkout conversion reproduces the current working file byte for byte. If the check fails, leave the index and working file untouched. Allow unstaging selected edits when the working file has been deleted, preserving the deletion.
+
 Space updates the index for the highlighted file, or for the files marked with x in that section. Two quick presses of x mark the entire section. The r shortcut opens a confirmation listing the paths to revert. Unstaged revert restores tracked files from the index and deletes the reviewed untracked files from disk. Label each deletion explicitly. Staged revert removes staged changes while keeping separate unstaged edits and leaving added files on disk.
 
 Unstaging preserves the working copy. Review staged patches in Changes and press c to write a message. The commit dialog summarizes the staged files, accepts a subject and optional body, and submits on Enter. Esc asks before discarding a nonempty draft. A failed hook or signing step keeps the draft available and shows Git’s error.
@@ -78,6 +88,16 @@ Show optional branch and commit-details panels on either side of the graph. Use 
 Draw branch and merge lanes beside commit subjects, with refs, author, and date. Start from the current HEAD and offer an all-branches view. Selecting a commit shows its full hash, parents, message, author, author date, committer, and commit date. Drill into its changed files, then its patch. Returning to the graph restores the selected commit.
 
 History search offers **Commit message** and **Changed lines**, with filters for author, date range, and path. Search the selected history scope, including commits beyond the loaded page. Changed-lines search uses Git’s patch search semantics (`git log -G`). Open a result at the matching file and hunk. For example, searching for `TIMEOUT_SECS` should find the change from 10 to 30 even if the commit message only says “Allow slower requests.” A running search can be cancelled while keeping the graph usable.
+
+### Revision comparisons, file history and blame
+
+In History and either branch tree, mark a full commit ID as the comparison base and select a second endpoint. Label the direction and show Files and patches for a direct two-tree diff, independent of search and merge-parent selection.
+
+Show a tracked file's history from HEAD in Changes or from the selected revision in History. Follow renames and retain both literal paths on rename records. Open each change with its historical path.
+
+Read machine-readable blame incrementally for the working copy in Changes or the selected revision in History. For a deleted historical file, offer the earlier side explicitly. Show line number, author, author date, originating commit and contents. Distinguish uncommitted lines. Enter on a committed line locates the full ID across pages of History. Esc returns to the same line.
+
+Page long results, cancel abandoned reads and ignore stale responses. Preserve the original view, graph scope, search, cursor and preview on return. Leave HEAD, index and working files unchanged.
 
 ### Individual commits
 
@@ -127,5 +147,6 @@ Keep Git I/O off the input and rendering loop. Page the graph, request patches o
 | 1. Read-only review | Launch from a nested directory. Inspect both versions of a partially staged file. Follow a merge lane, inspect a commit against either parent, then find an older edit by changed text. Complete the workflow with arrow navigation and return to the original graph row. |
 | 2. Local changes | In a disposable repository, stage a file, edit it again, and commit. Verify that only the staged version entered history. Exercise unstage, first commit, and branch switching with local edits. |
 | 3. Remotes and recovery | Use two local bare remotes as origin and upstream. Fetch, pull with rebase, trigger a conflict, close and reopen GitaRus, resolve and continue, then push to the chosen remote. Exercise merge and rebase abort paths and a rejected push. |
+| 4. Precise staging and investigation | Stage one line, commit it, compare against the original branch, follow a rename and use blame to locate the new commit. Confirm the remaining edits are unstaged. |
 
-Start with file-level staging and a standard rebase onto a selected branch. Hunk staging and an interactive rebase todo editor are later extensions.
+An interactive rebase todo editor remains a later extension.

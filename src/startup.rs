@@ -4,7 +4,7 @@ use crate::git::{Repo, trim_lf};
 use crate::input::TextInput;
 use crate::process::{GitCommand, Job, run_write};
 use anyhow::{Context, Result, ensure};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::path::Path;
 use std::sync::mpsc::Sender;
 
@@ -154,8 +154,11 @@ pub fn run(
 ) -> Result<Option<App>> {
     let mut setup = Setup::new(dir)?;
     loop {
-        terminal.draw(|f| crate::ui::draw_setup(f, &setup))?;
-        match setup.handle(event::read()?) {
+        let window = crate::ui::Window::draw(terminal, true, |f| crate::ui::draw_setup(f, &setup))?;
+        let Some(input) = window.input(window.read()?) else {
+            continue;
+        };
+        match setup.handle(input) {
             Action::Stay => {}
             Action::Quit => return Ok(None),
             Action::Create => match setup.create(tx.clone()) {

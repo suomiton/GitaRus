@@ -2,10 +2,59 @@ use super::{
     Action, BranchOp, Commit, Focus, HistoryState, Job, KeyCode, Msg, Repo, Row, Search, Sender,
     View, mpsc, thread,
 };
-pub struct History {
-    pub(super) id: u64,
+// Keep the Git process alive between pages, with at most one page in flight.
+// Dropping the sender also wakes a worker waiting for the next request.
+pub(super) struct Pages {
     job: Job,
     next: Sender<()>,
+}
+
+impl Pages {
+    pub(super) fn start<T: Send + 'static>(
+        id: u64,
+        output: Sender<Msg>,
+        read: impl FnOnce(&Job, &mut dyn FnMut(Vec<T>, bool) -> bool) -> anyhow::Result<()>
+        + Send
+        + 'static,
+        reply: fn(u64, super::Outcome<Vec<T>>, bool) -> Msg,
+    ) -> Self {
+        let job = Job::default();
+        let worker = job.clone();
+        let (next, requests) = mpsc::channel();
+        thread::spawn(move || {
+            // EOF can also mean Git failed. Publish the final page only once
+            // the job has checked the exit status and collected stderr.
+            let mut last = Vec::new();
+            let result = read(&worker, &mut |rows, done| {
+                if done {
+                    last = rows;
+                    return true;
+                }
+                if worker.cancelled() || output.send(reply(id, Ok(rows), done)).is_err() {
+                    return false;
+                }
+                requests.recv().is_ok()
+            });
+            if !worker.cancelled() {
+                let page = result.map(|()| last).map_err(crate::error_message);
+                let _ = output.send(reply(id, page, true));
+            }
+        });
+        Self { job, next }
+    }
+    pub(super) fn more(&self) -> bool {
+        self.next.send(()).is_ok()
+    }
+}
+impl Drop for Pages {
+    fn drop(&mut self) {
+        self.job.cancel();
+    }
+}
+
+pub struct History {
+    pub(super) id: u64,
+    pages: Pages,
     pub rows: Vec<Row>,
     pub index: usize,
     pub done: bool,
@@ -22,27 +71,20 @@ impl History {
         all: bool,
         search: Option<Search>,
     ) -> Self {
-        let job = Job::default();
-        let worker = job.clone();
         let query = search.clone();
-        let (next, requests) = mpsc::channel();
-        thread::spawn(move || {
-            let result = repo.history(&worker, all, query.as_ref(), |rows, done| {
-                if worker.cancelled() || output.send(Msg::Page(id, Ok(rows), done)).is_err() {
-                    return false;
-                }
-                done || requests.recv().is_ok()
-            });
-            if let Err(error) = result
-                && !worker.cancelled()
-            {
-                let _ = output.send(Msg::Page(id, Err(crate::error_message(error)), true));
-            }
-        });
+        let pages = Pages::start(
+            id,
+            output,
+            move |job, page| repo.history(job, all, query.as_ref(), page),
+            Msg::Page,
+        );
+        Self::new(id, pages, search)
+    }
+
+    pub(super) fn new(id: u64, pages: Pages, search: Option<Search>) -> Self {
         Self {
             id,
-            job,
-            next,
+            pages,
             rows: Vec::new(),
             index: 0,
             done: false,
@@ -54,7 +96,7 @@ impl History {
     }
     pub(super) fn more(&mut self) {
         if !self.done && !self.waiting {
-            self.waiting = self.next.send(()).is_ok();
+            self.waiting = self.pages.more();
         }
     }
     pub(super) fn select(&mut self, delta: isize) {
@@ -79,6 +121,14 @@ impl History {
         self.rows.get(self.index)?.commit.as_ref()
     }
 
+    pub(super) fn locate(&mut self, id: String) {
+        self.locating = Some(id);
+    }
+
+    pub fn locating(&self) -> bool {
+        self.locating.is_some()
+    }
+
     fn find_commit(&self, oid: &str, start: usize) -> Option<usize> {
         self.rows[start..]
             .iter()
@@ -86,18 +136,22 @@ impl History {
             .map(|offset| start + offset)
     }
 }
-impl Drop for History {
-    fn drop(&mut self) {
-        self.job.cancel();
-    }
-}
-
 impl HistoryState {
     pub fn active(&self) -> &History {
-        self.results.as_ref().unwrap_or(&self.graph)
+        self.visits
+            .iter()
+            .rev()
+            .find_map(|v| v.history.as_ref())
+            .or(self.results.as_ref())
+            .unwrap_or(&self.graph)
     }
     pub(super) fn active_mut(&mut self) -> &mut History {
-        self.results.as_mut().unwrap_or(&mut self.graph)
+        self.visits
+            .iter_mut()
+            .rev()
+            .find_map(|v| v.history.as_mut())
+            .or(self.results.as_mut())
+            .unwrap_or(&mut self.graph)
     }
 
     pub(super) fn actions(&self, view: View, actions: &mut Vec<Action>) {
@@ -168,7 +222,7 @@ impl super::App {
             // A freshly read branch can be outside HEAD or newer than the existing graph.
             self.history.all = true;
             self.history.graph = self.new_history(None);
-            self.history.graph.locating = Some(oid);
+            self.history.graph.locate(oid);
             self.notice = Some(format!("Finding {name} in history…   Esc cancel"));
         }
         self.read_detail();
@@ -186,7 +240,14 @@ impl super::App {
         let active = self.history.active().id == id;
         let hist = if self.history.graph.id == id {
             &mut self.history.graph
-        } else if let Some(h) = self.history.results.as_mut().filter(|h| h.id == id) {
+        } else if let Some(h) = self
+            .history
+            .visits
+            .iter_mut()
+            .filter_map(|v| v.history.as_mut())
+            .chain(self.history.results.as_mut())
+            .find(|h| h.id == id)
+        {
             h
         } else {
             return;
@@ -218,11 +279,14 @@ impl super::App {
                 hist.more();
                 return;
             } else {
-                self.notice = Some("Branch tip is no longer in the graph. Refresh the repository to reread branches.".into());
+                self.notice = Some(
+                    "Commit is no longer in the graph. Refresh the repository to reread branches."
+                        .into(),
+                );
             }
             hist.locating = None;
         }
-        if (first || locating) && active && self.view.is_history() {
+        if (first || locating) && active && self.view.is_history() && self.comparison().is_none() {
             self.read_detail();
         }
     }

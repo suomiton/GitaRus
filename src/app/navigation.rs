@@ -3,9 +3,11 @@ use super::{
     ModifierKeyCode, Popup, View, shifted,
 };
 impl App {
-    fn back(&mut self) {
+    pub(super) fn back(&mut self) {
         match (self.focus, self.view) {
             (Focus::Preview, _) => self.focus = Focus::List,
+            (Focus::List, View::History) if self.mode().is_some() => self.return_from_visit(),
+            (Focus::List, View::Files) if self.comparison().is_some() => self.return_from_visit(),
             (Focus::List, View::Changes) => {
                 if let Some((_, file)) = self.changes.selected()
                     && let Some(dir) = self
@@ -196,6 +198,9 @@ impl App {
     }
     fn shortcut(&self, code: KeyCode) -> Option<Action> {
         use KeyCode::Char;
+        if self.mode().is_some() {
+            return None;
+        }
         if self.view == View::History {
             match code {
                 Char('1') => return Some(Action::FocusPane(Focus::Branches)),
@@ -218,6 +223,14 @@ impl App {
 
     fn browse_key(&mut self, key: KeyEvent) {
         use KeyCode::*;
+        if self.mode().is_some() && self.history.active().locating() {
+            match key.code {
+                Esc => self.return_from_visit(),
+                Char('q') => self.quit = true,
+                _ => {}
+            }
+            return;
+        }
         self.notice = None;
         if self.cancel_locating() && key.code == Esc {
             return;
@@ -255,12 +268,14 @@ impl App {
             }
             Tab | BackTab => {
                 let tabs = [View::Changes, View::History, View::Branches];
+                let tab = self.view.tab();
+                self.history.visits.clear();
                 let step = if key.code == BackTab {
                     tabs.len() - 1
                 } else {
                     1
                 };
-                self.show(tabs[(self.view.tab() + step) % tabs.len()]);
+                self.show(tabs[(tab + step) % tabs.len()]);
             }
             F(1) => self.open_actions(),
             Char('q') => self.quit = true,

@@ -28,6 +28,8 @@ Use `Tab` or ↑ and ↓ to move between fields. Press `Enter` on **Create repos
 
 GitaRus uses your terminal’s palette and background. Set `NO_COLOR=1` for monochrome output. A double border identifies the focused pane.
 
+GitaRus needs a terminal at least **500 pixels wide**. If your terminal doesn’t report pixel dimensions, the minimum is **60 columns**. Widen the window to resume where you left off.
+
 The header shows your checked-out branch and its tracking remote on every tab. A branch without a configured remote shows **Remote none**. During a rebase, the header identifies the branch being rebased. A detached HEAD outside a rebase shows its commit ID.
 
 ## Review a change
@@ -42,6 +44,21 @@ Press `Space` to stage the highlighted file or unstage it from the Staged sectio
 
 Press `r` to revert the highlighted file or all marked files. Review the paths, then press `Enter` to confirm or `Esc` to cancel. In **Unstaged**, tracked files return to their indexed versions. Untracked files are marked **Delete** and are permanently deleted on confirmation. Selecting an untracked folder lists its individual non-ignored files for review. In **Staged**, GitaRus discards the staged edits and preserves separate working-copy edits. Staged additions become untracked. If Git cannot separate overlapping edits, the batch stays intact.
 
+### Stage or discard part of a file
+
+Press `h` on a modified text file or its preview, or choose **F1 → Select hunks or lines**. This mode works on the highlighted file and ignores file marks. Use ↑ and ↓ to select a hunk. The highlighted lines are the changes the next action will affect. A `⇥` marks a tab and `␍` marks a carriage return.
+
+- Press `l` to select one changed line. Move with ↑ and ↓. Press `x` to anchor a range, then move to its other end. Press `x` again to clear the anchor. To select a replacement, include both its removed and added lines.
+- Press `h` to select the whole hunk again. Use `[` and `]` to select the previous or next hunk. Use Page Up and Page Down to scroll and ← and → to pan.
+- Press `Space` to stage the selection in **Unstaged** or unstage it in **Staged**. Both leave the working file intact.
+- Press `r` to review a discard. In **Unstaged**, this permanently removes the selected edits from disk. In **Staged**, it removes them from the index and disk. Scroll with ↑ and ↓, then press `Enter` to confirm or `Esc` to cancel.
+
+GitaRus refuses a partial discard if Git would change line endings or other bytes outside the selection. If you deleted the working file after staging edits, you can still unstage hunks or lines with `Space`. The file stays deleted.
+
+Press `Esc` to return to file actions. For a truncated patch, choose **F1 → Load more of this patch** until the preview is complete. Use file actions for additions, deletions, renames, conflicts, binary files and mode changes. If either copy changes during review or Git cannot safely separate edits, review the refreshed file before trying again.
+
+### Prepare a commit
+
 On an untracked file or folder, choose **F1 → Ignore in root .gitignore**. Review the exact rule, using ← and → to see a long path. Press `Enter` to append it or `Esc` to cancel. The rule starts at the repository root and escapes wildcard characters. The selected path stays on disk and the index stays unchanged. Open a folder first to ignore just one file inside it.
 
 Once you have staged changes, press `c` to write a commit message. `F3` inserts a newline for a longer message. You can also paste a multiline message and use ↑ or ↓ to edit another line. Press `Enter` to commit. If you press `Esc` or `Ctrl+C` with a draft open, confirm with `Enter` to discard the message or press `Esc` to keep editing. If Git rejects the commit, you can edit the draft and retry.
@@ -54,6 +71,8 @@ If a hook stages corrections and the commit fails, GitaRus keeps your message an
 
 Press `s` in Changes to review the configured upstream, then `Enter` to pull with rebase. Commit or stash tracked changes first. Unrelated untracked files can stay in place. If an incoming change would overwrite one, Git stops and identifies the path.
 
+## Explore history
+
 **History** shows the branch and merge graph with badges before each commit subject. `HEAD→main` marks the checked-out branch, `origin/main` marks a remote branch, and `#v1` marks a tag. When space is tight, names shorten and a badge such as `+2` counts additional refs. Wider panes also show the author, date, and short commit hash.
 
 Select a commit to preview its metadata and message. Open it to inspect individual files and patches. For a merge, choose a comparison parent from **Actions**. Choose **F1 → Fetch all remotes** to update remote-tracking branches and refresh the graph in its current scope. **Show all branches** includes local branches and fetched remote branches, including ones you’ve never checked out.
@@ -63,6 +82,20 @@ Press `1` to focus the branch tree on the left, `2` for the graph, or `3` for co
 In the tree, use the arrows to navigate, `s` to filter, `Enter` for checkout, and `F1` for branch actions. Press `g` on a local or remote branch to select its tip in the graph and move focus there. GitaRus leaves search results and opens the all-branches graph if the tip is outside the loaded rows. The checked-out branch stays in place.
 
 **Search history** finds literal text in changed lines or commit messages, with optional author, date, and repository-relative path filters. Date fields accept calendar dates such as `2026-03-15` and Git expressions such as `2 weeks ago`. Press `Enter` on any field to search. A changed-lines result opens at a matching patch. Return to the graph to cancel the search and restore your original selection.
+
+### Compare commits or branches
+
+Choose **F1 → Mark comparison base** on a commit, search result or branch in either tree. Select a second commit or branch and choose **F1 → Compare**. The arrow shows the direction from the saved commit to the second selection. GitaRus compares those two trees directly, even on diverged branches. Search filters stay out of the comparison. Changing branches in the list leaves your checkout in place.
+
+Select a file to see its patch. Press `Esc` from the Files list to return to the second selection. Mark another base to change the starting point.
+
+### Follow a file and find who changed a line
+
+Choose **F1 → Show file history** on a tracked file in Changes or a file in History. The list starts at HEAD for a working file or at the selected revision for a historical file. Git follows detected renames. Open a commit to inspect the patch under the name the file had at the time.
+
+Choose **F1 → Blame file** to see line numbers, author names, dates, commit IDs and text. Changes uses the working copy, including unstaged edits. History uses the selected revision. For a historical deletion, **Blame before deletion** shows the version on the earlier side of the comparison. In a narrow terminal, the author and commit details appear above the selected line.
+
+Move with ↑, ↓, Page Up and Page Down. Press `Enter` on a committed line to locate its commit in History. Uncommitted lines have no jump. Press `Esc` to return to the same line, then again to return to the file. You can also use `Esc` to cancel a read.
 
 ## Work with individual commits
 
@@ -149,6 +182,9 @@ Use ↑ and ↓ to move between visible rows. Press → to expand a folder or �
 | v | Show or hide Console output |
 | e in Changes | Open the highlighted working-tree file in your editor |
 | Space / x / x x in Changes | Stage or unstage files / mark one file / mark the whole section |
+| h in Changes | Select hunks or lines in the current patch |
+| l / x / h in a hunk | Select a line / start or clear a range / select the whole hunk |
+| Space / r in a hunk | Stage or unstage the selection / review a discard |
 | r in Changes | Review and revert the marked files or the highlighted file |
 | Shift / F4 in Changes | Jump to the next file section |
 | c / p in Changes | Commit staged changes / push the current branch |

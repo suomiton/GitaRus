@@ -4,6 +4,8 @@ impl App {
     pub(super) fn popup_key(&mut self, popup: Popup, code: KeyCode) {
         use KeyCode::*;
         match popup {
+            Popup::Blame(state) => self.blame_key(state, code),
+            Popup::Selection(state) => self.selection_key(state, code),
             Popup::Copying => self.popup = Some(Popup::Copying),
             Popup::Ignore(rule, pan) => match code {
                 Esc => {}

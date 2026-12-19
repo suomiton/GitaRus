@@ -1,4 +1,4 @@
-use crate::app::{App, Field, Focus, Form, Popup, View};
+use crate::app::{App, Field, Focus, Form, Mode, Popup, View};
 use crate::branch_list::{BranchDialog, BranchRow};
 use crate::branches::{Branch, BranchOp};
 use crate::changes::Draft;
@@ -11,9 +11,15 @@ use ratatui::widgets::{
 };
 use std::borrow::Cow;
 
+mod blame;
+mod panel;
+mod selection;
 mod startup;
 mod stash;
+mod window;
+use panel::pane;
 pub use startup::draw_setup;
+pub use window::Window;
 
 const BORDER: Color = Color::DarkGray;
 const FG: Color = Color::Reset;
@@ -58,36 +64,6 @@ fn ellipsize(value: &str, width: usize) -> Cow<'_, str> {
     }
     result.push('…');
     result.into()
-}
-
-fn panel(title: &str, focus: bool) -> Block<'_> {
-    Block::new()
-        .borders(Borders::ALL)
-        .border_type(if focus {
-            BorderType::Double
-        } else {
-            BorderType::Rounded
-        })
-        .border_style(Style::default().fg(if focus { BLUE } else { BORDER }))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::default().fg(if focus { BLUE } else { FG }).bold(),
-        ))
-}
-fn content(f: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
-    let block = panel(title, focused);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    inner
-}
-
-// Keep dialogs and small panes at their full usable size.
-fn pane(f: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
-    let inner = content(f, area, title, focused);
-    inner.inner(Margin {
-        horizontal: u16::from(inner.width >= 40),
-        vertical: u16::from(inner.height >= 14),
-    })
 }
 
 fn note(f: &mut Frame, area: Rect, msg: &str, color: Color) {
@@ -157,6 +133,7 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
     let offset = if app.console.open {
         draw_console(
             f.buffer_mut(),
+            area,
             console,
             &app.repo.console,
             app.console.anchor,
@@ -272,6 +249,20 @@ fn tabs(f: &mut Frame, area: Rect, view: View) {
 }
 
 fn view_body(f: &mut Frame, body: Rect, app: &App) {
+    let body = if let Some((from, to)) = app.comparison() {
+        let [title, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(body);
+        let width = usize::from(title.width.saturating_sub(3)) / 2;
+        let label = format!(
+            "{} → {}",
+            ellipsize(&from.label(), width),
+            ellipsize(&to.label(), width)
+        );
+        f.render_widget(text(label, TEAL).bold(), title);
+        rest
+    } else {
+        body
+    };
     if app.view == View::History {
         history_body(f, body, app);
     } else if app.view == View::Branches {
@@ -301,9 +292,9 @@ fn history_body(f: &mut Frame, body: Rect, app: &App) {
         return;
     }
     let gap = u16::from(body.width >= 100);
-    let remaining = if app.history.branches_visible {
+    let remaining = if app.history.branches_visible && app.mode().is_none() {
         let [tree, rest] = Layout::horizontal([
-            Constraint::Length((body.width / 4).min(36)),
+            Constraint::Length((body.width / 4).clamp(22, 36)),
             Constraint::Fill(1),
         ])
         .spacing(gap)
@@ -329,6 +320,9 @@ fn history_body(f: &mut Frame, body: Rect, app: &App) {
 fn navigation_hints(app: &App) -> &'static str {
     match (app.focus, app.view) {
         (Focus::Preview, View::History) => "Enter files   ↑↓ scroll   Esc list",
+        (Focus::Preview, View::Changes) if app.preview.can_select_hunks => {
+            "h hunks   Esc list   ↑↓ scroll   Shift+←→ pan"
+        }
         (Focus::Preview, _) => "Esc list   ↑↓ scroll   Shift+←→ pan",
         (Focus::List, View::History) if app.history.details_visible => "Enter details   ↑↓ commits",
         (Focus::List, View::History) if app.history.results.is_some() => {
@@ -346,6 +340,9 @@ fn navigation_hints(app: &App) -> &'static str {
         }
         (Focus::Branches, _) => "Enter check out   g go to tip   ↑↓ select   ← parent",
         (Focus::List, View::Branches) => "Enter check out   ← parent   ↑↓ select   n create",
+        (Focus::List, View::Changes) if app.preview.can_select_hunks => {
+            "h hunks   Enter patch   Shift/F4 section"
+        }
         (Focus::List, View::Changes) => "Enter patch   Shift/F4 section",
     }
 }
@@ -363,6 +360,8 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         ""
     };
     let mut footer_text = match &app.popup {
+        Some(Popup::Blame(s)) => blame::hint(s).into(),
+        Some(Popup::Selection(s)) => selection::hint(s).into(),
         Some(Popup::Copying) => " Copying to clipboard…".into(),
         Some(Popup::Loading(_)) => " Esc cancel".into(),
         Some(Popup::Ignore(..)) => " Enter append   Esc cancel   ←→ pan rule".into(),
@@ -403,6 +402,13 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
             " Esc cancel".into()
         }
         Some(Popup::BranchAction(_)) => " Enter confirm   Esc cancel".to_owned(),
+        None if app.mode().is_some() => app.notice.clone().unwrap_or_else(|| {
+            if app.focus == Focus::Preview {
+                format!(" F1 actions   {hints}")
+            } else {
+                " Esc back   F1 actions   Enter inspect   ↑↓ select".into()
+            }
+        }),
         None if matches!(app.focused_view(), View::Branches | View::Changes)
             && let Some(rebase) = app
                 .changes
@@ -472,11 +478,11 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
 
 fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
     match &app.popup {
+        Some(Popup::Blame(s)) => blame::draw(f, body, s),
+        Some(Popup::Selection(s)) => selection::draw(f, body, s),
         Some(Popup::Copying) => {}
         Some(Popup::Ignore(rule, pan)) => {
-            let outer = centered(body, 82, 7);
-            f.render_widget(Clear, outer);
-            let inner = content(f, outer, "Append to root .gitignore", true);
+            let inner = panel::dialog(f, body, 80, 5, "Append to root .gitignore");
             let [line, info] =
                 Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
             f.render_widget(
@@ -499,15 +505,11 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
                 crate::app::Loading::Review(title) => *title,
                 crate::app::Loading::RevertMessage(_) => "Reading revert message…",
             };
-            let outer = centered(body, 52, 4);
-            f.render_widget(Clear, outer);
-            let inner = content(f, outer, "Review", true);
+            let inner = panel::dialog(f, body, 50, 2, "Review");
             note(f, inner, title, TEAL);
         }
         Some(Popup::Revert(review, index)) => revert_dialog(f, body, review, *index),
         Some(Popup::Actions(actions, i)) => {
-            let outer = centered(body, 56, actions.len() as u16 + 2);
-            f.render_widget(Clear, outer);
             let title = if app.focused_view() == View::Branches {
                 app.branches.branch().map_or_else(
                     || "Branch actions".into(),
@@ -516,21 +518,17 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
             } else {
                 "Actions".into()
             };
-            let inner = content(f, outer, &title, true);
+            let inner = panel::dialog(f, body, 54, actions.len() as u16, &title);
             draw_rows(f, inner, actions.len(), *i, true, |n| {
                 Line::from(actions[n].title(app))
             });
         }
         Some(Popup::StageWarning(_, warning)) => {
-            let outer = centered(body, 80, 10);
-            f.render_widget(Clear, outer);
-            let inner = content(f, outer, "Review conflicted files", true);
+            let inner = panel::dialog(f, body, 78, 8, "Review conflicted files");
             note(f, inner, warning, GOLD);
         }
         Some(Popup::DiscardDraft { quit, .. }) => {
-            let outer = centered(body, 52, 5);
-            f.render_widget(Clear, outer);
-            let inner = content(f, outer, "Discard commit draft?", true);
+            let inner = panel::dialog(f, body, 50, 3, "Discard commit draft?");
             note(
                 f,
                 inner,
@@ -544,9 +542,7 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
         }
         Some(Popup::Commit(draft)) => commit_dialog(f, body, app, draft),
         Some(Popup::ChangeError(error)) => {
-            let outer = centered(body, 80, 14);
-            f.render_widget(Clear, outer);
-            let inner = content(f, outer, "Could not complete the operation", true);
+            let inner = panel::dialog(f, body, 78, 12, "Could not complete the operation");
             error_tail(f, inner, error);
         }
         Some(Popup::Outgoing(index)) => {
@@ -584,20 +580,15 @@ fn revert_dialog(f: &mut Frame, body: Rect, review: &crate::revert::Revert, inde
         "Discard the selected unstaged edits and restore their staged versions?"
     };
     let paragraph = Paragraph::new(message).fg(GOLD).wrap(Wrap { trim: false });
-    let width = body.width.min(78);
-    let lines = paragraph
-        .line_count(width.saturating_sub(2))
-        .min(body.height as usize) as u16;
-    let height = lines
-        .saturating_add(3)
-        .saturating_add(review.files.len().min(12) as u16);
-    let outer = centered(body, width, height);
-    f.render_widget(Clear, outer);
-    let inner = content(
+    let columns = panel::columns(f.area(), 76);
+    let lines = paragraph.line_count(columns).min(body.height as usize) as u16;
+    let rows = lines.saturating_add(1 + review.files.len().min(12) as u16);
+    let inner = panel::dialog(
         f,
-        outer,
+        body,
+        columns,
+        rows,
         &format!("{title} · {}", crate::counted(review.files.len(), "file")),
-        true,
     );
     let [msg, files] =
         Layout::vertical([Constraint::Length(lines + 1), Constraint::Fill(1)]).areas(inner);
@@ -614,13 +605,14 @@ fn revert_dialog(f: &mut Frame, body: Rect, review: &crate::revert::Revert, inde
 
 fn draw_console(
     buffer: &mut Buffer,
+    screen: Rect,
     area: Rect,
     console: &Console,
     anchor: Option<u64>,
     offset: usize,
 ) -> usize {
     use crate::console::Kind;
-    let block = panel("Console output", false);
+    let block = panel::block(screen, "Console output", false);
     let block = if area.width >= 56 {
         block.title_top(
             Line::from(" Shift+PgUp/PgDn scroll · End live ")
@@ -689,27 +681,33 @@ fn draw_console(
 
 // While Git owns stdin, paint transcript updates inside the same block as the
 // normal TUI. Preserve the native cursor so a hook can read and echo a response.
-pub struct LiveConsole(Buffer);
+pub struct LiveConsole {
+    buffer: Buffer,
+    screen: Rect,
+}
 impl LiveConsole {
-    pub fn new(area: Rect) -> Self {
-        Self(Buffer::empty(area))
+    pub fn new(screen: Rect, area: Rect) -> Self {
+        Self {
+            buffer: Buffer::empty(area),
+            screen,
+        }
     }
 
     pub fn redraw(&mut self, console: &Console) -> std::io::Result<()> {
         use crossterm::cursor::{RestorePosition, SavePosition};
         use std::io::Write;
-        let area = self.0.area;
+        let area = self.buffer.area;
         let mut next = Buffer::empty(area);
-        draw_console(&mut next, area, console, None, 0);
+        draw_console(&mut next, self.screen, area, console, None, 0);
         apply_color_preference(&mut next);
         let mut bytes = Vec::new();
         crossterm::queue!(bytes, SavePosition)?;
-        CrosstermBackend::new(&mut bytes).draw(self.0.diff_iter(&next))?;
+        CrosstermBackend::new(&mut bytes).draw(self.buffer.diff_iter(&next))?;
         crossterm::queue!(bytes, RestorePosition)?;
         let mut tty = std::io::stdout().lock();
         tty.write_all(&bytes)?;
         tty.flush()?;
-        self.0 = next;
+        self.buffer = next;
         Ok(())
     }
 }
@@ -837,9 +835,8 @@ fn reset_dialog(f: &mut Frame, area: Rect, reset: &BranchReset, confirm: bool) {
     } else {
         "Reset branch to this commit"
     };
-    let width = area.width.min(76);
-    let inner_width = width.saturating_sub(2);
-    let compact = area.height < 10;
+    let inner_width = panel::columns(f.area(), 74);
+    let compact = area.height < panel::height(f.area(), 8);
     let description = reset.description();
     let heading = if compact {
         ellipsize(&description, inner_width.into())
@@ -886,13 +883,8 @@ fn reset_dialog(f: &mut Frame, area: Rect, reset: &BranchReset, confirm: bool) {
         )));
     }
     let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-    let height = paragraph
-        .line_count(inner_width)
-        .saturating_add(2)
-        .min(area.height as usize);
-    let outer = centered(area, width, height as u16);
-    f.render_widget(Clear, outer);
-    let inner = content(f, outer, title, true);
+    let rows = paragraph.line_count(inner_width).min(area.height as usize) as u16;
+    let inner = panel::dialog(f, area, inner_width, rows, title);
     f.render_widget(paragraph, inner);
 }
 
@@ -915,9 +907,7 @@ fn branch_dialog(
     status: Option<&crate::git::Status>,
 ) {
     if let BranchOp::Sequence(step, state) = &dialog.operation {
-        let outer = centered(area, 76, 14);
-        f.render_widget(Clear, outer);
-        let inner = content(f, outer, &state.title(*step), true);
+        let inner = panel::dialog(f, area, 74, 12, &state.title(*step));
         let body = if dialog.revert_message().is_some() {
             let [hint, body] =
                 Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
@@ -938,9 +928,7 @@ fn branch_dialog(
         return;
     }
     if let BranchOp::Integrate(op) = &dialog.operation {
-        let outer = centered(area, 82, 15);
-        f.render_widget(Clear, outer);
-        let inner = content(f, outer, &dialog.operation.title(), true);
+        let inner = panel::dialog(f, area, 80, 13, &dialog.operation.title());
         let mut lines = vec![
             Line::from(text(op.description(), BLUE).bold()),
             Line::default(),
@@ -955,7 +943,7 @@ fn branch_dialog(
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         return;
     }
-    let width = area.width.min(76);
+    let columns = panel::columns(f.area(), 74);
     let mut description = dialog.operation.description();
     if matches!(
         dialog.operation,
@@ -969,15 +957,11 @@ fn branch_dialog(
     let description = Paragraph::new(description)
         .fg(FG)
         .wrap(Wrap { trim: false });
-    let desc_rows = description
-        .line_count(width.saturating_sub(2))
-        .min(area.height as usize) as u16;
+    let desc_rows = description.line_count(columns).min(area.height as usize) as u16;
     let field_rows = u16::from(dialog.input.is_some());
     let error_rows = if dialog.error.is_some() { 6 } else { 0 };
-    let height = desc_rows.saturating_add(2 + field_rows + error_rows);
-    let outer = centered(area, width, height.max(7));
-    f.render_widget(Clear, outer);
-    let inner = content(f, outer, &dialog.operation.title(), true);
+    let rows = desc_rows.saturating_add(field_rows + error_rows);
+    let inner = panel::dialog(f, area, columns, rows.max(5), &dialog.operation.title());
     let desc_rows = desc_rows.min(
         inner
             .height
@@ -998,14 +982,13 @@ fn branch_dialog(
     }
 }
 fn commit_dialog(f: &mut Frame, area: Rect, app: &App, draft: &Draft) {
-    let outer = centered(area, 76, if draft.error.is_some() { 19 } else { 14 });
-    f.render_widget(Clear, outer);
+    let rows = if draft.error.is_some() { 17 } else { 12 };
     let title = match &draft.amend {
-        Some(target) if outer.width < 36 => format!("Amend · {:.12}", target.oid),
+        Some(target) if area.width < 36 => format!("Amend · {:.12}", target.oid),
         Some(target) => format!("Amend last commit · {:.12}", target.oid),
         None => "Commit staged changes".into(),
     };
-    let inner = content(f, outer, &title, true);
+    let inner = panel::dialog(f, area, 74, rows, &title);
     let compact = inner.height < 9;
     let [warning, summary, message, error] = Layout::vertical([
         Constraint::Length(u16::from(draft.amend.is_some())),
@@ -1054,10 +1037,10 @@ fn commit_dialog(f: &mut Frame, area: Rect, app: &App, draft: &Draft) {
         &format!("Staged ({staged})  {}", names.join(", ")),
         TEAL,
     );
-    let field = if message.height < 4 {
+    let field = if message.height < panel::height(f.area(), 2) {
         message
     } else {
-        content(f, message, "Commit message", true)
+        pane(f, message, "Commit message", true)
     };
     let (left, right) = draft.message.parts();
     let row = left.bytes().filter(|b| *b == b'\n').count();
@@ -1193,7 +1176,7 @@ fn changes_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
         (o.commits.len() + usize::from(o.note.is_some())).clamp(1, 4)
     });
     let [commits, files] = Layout::vertical([
-        Constraint::Length((count as u16 + 2).min(area.height / 2)),
+        Constraint::Length(panel::height(f.area(), count as u16).min(area.height / 2)),
         Constraint::Fill(1),
     ])
     .areas(area);
@@ -1335,7 +1318,16 @@ fn commit_line<'a>(lane: Span<'a>, commit: &'a Commit, width: usize, selected: b
 
 fn history_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
     let hist = app.history.active();
-    let title = if let Some(q) = &hist.search {
+    let title = if let Some(Mode::File(file)) = app.mode() {
+        let path = hist
+            .rows
+            .get(hist.index)
+            .and_then(|row| row.file.as_ref())
+            .map_or_else(|| file.title(), File::name);
+        format!("File history · {path}")
+    } else if let Some(Mode::Origin(_)) = app.mode() {
+        "History · blame origin".into()
+    } else if let Some(q) = &hist.search {
         format!(
             "Search · {}",
             if q.term.is_empty() {
@@ -1356,7 +1348,7 @@ fn history_list(f: &mut Frame, area: Rect, app: &App, focused: bool) {
     if hist.rows.is_empty() {
         let message = if !hist.done {
             "Reading history…"
-        } else if hist.search.is_some() {
+        } else if hist.search.is_some() || app.mode().is_some() {
             "No matching commits"
         } else {
             "No commits yet"
@@ -1547,9 +1539,7 @@ fn draw_patch(
     }
 }
 fn search(f: &mut Frame, area: Rect, form: &Form) {
-    let outer = centered(area, 72, 12);
-    f.render_widget(Clear, outer);
-    let inner = content(f, outer, "Search history", true);
+    let inner = panel::dialog(f, area, 70, 10, "Search history");
     let [fields, hint] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
     draw_rows(

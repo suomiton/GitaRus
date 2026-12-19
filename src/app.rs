@@ -1,13 +1,17 @@
 mod actions;
+pub mod blame;
 mod dialogs;
 mod history;
+mod investigate;
 mod navigation;
 mod search;
+mod selection;
 pub mod stashes;
 mod working_tree;
 
 pub use actions::Action;
 use history::History;
+pub use investigate::{Endpoint, Mode};
 pub use search::{Field, Form};
 
 use crate::branch_list::{BranchDialog, BranchList};
@@ -43,6 +47,7 @@ pub enum Msg {
     Outgoing(u64, Outcome<Outgoing>),
     Status(u64, Outcome<Status>),
     Page(u64, Outcome<Vec<Row>>, bool),
+    Blame(u64, Outcome<Vec<crate::blame::Line>>, bool),
     Detail(u64, Outcome<Detail>),
     Files(u64, Outcome<Vec<File>>),
     Patch(u64, Outcome<Patch>),
@@ -55,8 +60,12 @@ struct Task {
 }
 impl Task {
     fn invalidate(&mut self) {
+        // Nested file views replace entire tasks. A late reply must never
+        // match a newly created task or the task restored on return.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         self.job.cancel();
-        self.id += 1;
+        self.id = NEXT.fetch_add(1, Ordering::Relaxed);
     }
     fn start<T: Send + 'static>(
         &mut self,
@@ -114,6 +123,8 @@ pub enum Loading {
 }
 
 pub enum Popup {
+    Blame(Box<blame::Blame>),
+    Selection(Box<crate::patch_selection::Selection>),
     Copying,
     Loading(Loading),
     Ignore(crate::ignore::Ignore, usize),
@@ -159,6 +170,7 @@ pub struct ConsoleState {
 }
 
 pub struct HistoryState {
+    visits: Vec<investigate::Visit>,
     pub graph: History,
     pub results: Option<History>,
     pub all: bool,
@@ -182,6 +194,7 @@ pub struct FilesState {
 #[derive(Default)]
 pub struct PreviewState {
     pub patch: Option<Patch>,
+    pub can_select_hunks: bool,
     pub error: Option<String>,
     task: Task,
     pub scroll: usize,
@@ -190,6 +203,7 @@ pub struct PreviewState {
 }
 
 pub struct App {
+    pub base: Option<Endpoint>,
     pub clipboard: std::sync::Arc<dyn crate::clipboard::Clipboard>,
     pub changes: ChangesState,
     pub console: ConsoleState,
@@ -216,6 +230,7 @@ impl App {
     pub fn new(repo: Repo, tx: Sender<Msg>) -> Self {
         let graph = History::start(1, repo.clone(), tx.clone(), false, None);
         let mut app = Self {
+            base: None,
             clipboard: std::sync::Arc::new(crate::clipboard::System),
             changes: ChangesState {
                 outgoing_limit: 64,
@@ -223,6 +238,7 @@ impl App {
             },
             console: ConsoleState::default(),
             history: HistoryState {
+                visits: Vec::new(),
                 graph,
                 generation: 1,
                 all: false,
@@ -327,6 +343,9 @@ impl App {
         }
     }
     fn range(&self) -> Option<Comparison> {
+        if let Some(range) = self.comparison_range() {
+            return Some(range);
+        }
         let d = self.history.detail.as_ref()?;
         Some(Comparison {
             id: d.id.clone(),
@@ -338,9 +357,16 @@ impl App {
         self.files.entries = None;
         self.preview.error = None;
         self.preview.patch = None;
+        self.preview.can_select_hunks = false;
         self.files.index = 0;
         if let Some(range) = self.range() {
-            let query = self.history.active().search.clone();
+            if matches!(self.mode(), Some(Mode::File(_))) {
+                let history = self.history.active();
+                self.files.entries = history.rows[history.index].file.clone().map(|f| vec![f]);
+                self.read_patch(false);
+                return;
+            }
+            let query = self.file_search().cloned();
             self.files.task.start(
                 &self.repo,
                 &self.tx,
@@ -349,7 +375,15 @@ impl App {
             );
         }
     }
+    fn file_search(&self) -> Option<&Search> {
+        if self.view == View::Files && self.mode().is_none() {
+            self.history.active().search.as_ref()
+        } else {
+            None
+        }
+    }
     fn read_patch(&mut self, more: bool) {
+        self.preview.can_select_hunks = false;
         if !more {
             self.preview.scroll = 0;
             self.preview.pan = 0;
@@ -370,11 +404,8 @@ impl App {
         };
         if let Some((file, source)) = selection {
             let term = self
-                .history
-                .active()
-                .search
-                .as_ref()
-                .filter(|q| self.view == View::Files && q.changes && !q.term.is_empty())
+                .file_search()
+                .filter(|q| q.changes && !q.term.is_empty())
                 .map(|q| q.term.clone());
             let limit = self.preview.limit;
             self.preview.task.start(
@@ -483,6 +514,7 @@ impl App {
                 self.accept_status(result)
             }
             Msg::Page(id, result, done) => self.accept_page(id, result, done),
+            Msg::Blame(id, result, done) => self.blame_page(id, result, done),
             Msg::Detail(id, result)
                 if id == self.history.detail_task.id && self.view.is_history() =>
             {
@@ -520,6 +552,13 @@ impl App {
                     Ok(patch) => {
                         if self.preview.patch.is_none() {
                             self.preview.scroll = patch.match_line;
+                        }
+                        if self.view == View::Changes
+                            && let Some(status) = &self.changes.status
+                            && let Some((side, file)) = self.changes.selected()
+                        {
+                            self.preview.can_select_hunks =
+                                crate::patch_selection::available(status, *side, file, &patch);
                         }
                         self.preview.patch = Some(patch);
                     }

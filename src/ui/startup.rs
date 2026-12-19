@@ -3,11 +3,12 @@ use crate::startup::Setup;
 
 pub fn draw_setup(f: &mut Frame, setup: &Setup) {
     let area = f.area();
-    let (title, height) = if setup.selected.is_some() {
-        ("New repository", 15)
+    let (title, rows) = if setup.selected.is_some() {
+        ("New repository", 11)
     } else {
-        ("No Git repository found", 9)
+        ("No Git repository found", 5)
     };
+    let height = panel::height(area, rows);
     let logo = match area.height.saturating_sub(height) {
         0..=1 => 0,
         2..=3 => 1,
@@ -21,11 +22,7 @@ pub fn draw_setup(f: &mut Frame, setup: &Setup) {
     if logo > 0 {
         f.render_widget(wordmark(logo).centered(), brand);
     }
-    let inner = content(f, body, title, true);
-    let inner = inner.inner(Margin::new(
-        if inner.width >= 46 { 2 } else { 0 },
-        u16::from(body.height >= height),
-    ));
+    let inner = pane(f, body, title, true);
     let [path, rest] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
     let folder = label(&setup.dir.to_string_lossy());
     f.render_widget(

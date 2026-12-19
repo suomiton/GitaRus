@@ -48,13 +48,13 @@ fn reverse_patch(repo: &Repo, side: Side, files: &[&File]) -> Result<Vec<u8>> {
     Ok(patch)
 }
 
-fn patch_file(bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+pub(crate) fn patch_file(bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     let mut file = tempfile::NamedTempFile::new()?;
     file.write_all(bytes)?;
     Ok(file)
 }
 
-fn apply(repo: &Repo, patch: &Path, args: &[&str]) -> Result<()> {
+pub(crate) fn apply(repo: &Repo, patch: &Path, args: &[&str]) -> Result<()> {
     let mut cmd = repo.cmd(&["apply", "--whitespace=nowarn"]);
     cmd.args(args).arg("--").arg(patch);
     if args.contains(&"--check") {

@@ -24,13 +24,12 @@ pub fn review(f: &mut Frame, body: Rect, op: &Operation, i: usize) {
             include,
             message,
         } => {
-            let outer = centered(body, 84, 19);
-            f.render_widget(Clear, outer);
-            let inner = content(
+            let inner = panel::dialog(
                 f,
-                outer,
+                body,
+                82,
+                17,
                 &format!("Stash changes · {:.10}", work.index.oid),
-                true,
             );
             let [field, toggle, warning, files] = Layout::vertical([
                 Constraint::Length(1),
@@ -68,10 +67,8 @@ pub fn review(f: &mut Frame, body: Rect, op: &Operation, i: usize) {
             action,
             work,
         } => {
-            let outer = centered(body, 78, 11);
-            f.render_widget(Clear, outer);
             let title = format!("{} {} · {:.10}", action.verb(), entry.reference, entry.oid);
-            let inner = content(f, outer, &title, true);
+            let inner = panel::dialog(f, body, 76, 9, &title);
             let mut lines = vec![Line::from(text(action.effect(), GOLD))];
             if let Some(work) = work {
                 let branch = work
@@ -93,7 +90,7 @@ pub fn review(f: &mut Frame, body: Rect, op: &Operation, i: usize) {
 pub fn draw(f: &mut Frame, body: Rect, state: &Stashes) {
     f.render_widget(Clear, body);
     if matches!(state.page, Page::List | Page::Actions(_)) {
-        let inner = content(f, body, "Stashes", true);
+        let inner = pane(f, body, "Stashes", true);
         if state.entries.is_empty() {
             note(f, inner, "No stashes", DIM);
         } else {
@@ -106,14 +103,12 @@ pub fn draw(f: &mut Frame, body: Rect, state: &Stashes) {
             });
         }
         if let Page::Actions(i) = state.page {
-            let outer = centered(body, 48, 7);
-            f.render_widget(Clear, outer);
             let title = state
                 .entries
                 .get(state.index)
                 .map_or("Stashes", |e| e.reference.as_str());
-            let menu = content(f, outer, title, true);
             let actions = state.menu();
+            let menu = panel::dialog(f, body, 46, actions.len() as u16, title);
             draw_rows(f, menu, actions.len(), i, true, |n| {
                 Line::from(actions[n].title())
             });
@@ -129,7 +124,7 @@ pub fn draw(f: &mut Frame, body: Rect, state: &Stashes) {
         return note(f, body, "Reading stash files…", DIM);
     };
     if matches!(state.page, Page::Files) {
-        let inner = content(f, body, &title, true);
+        let inner = pane(f, body, &title, true);
         if files.is_empty() {
             return note(f, inner, "No changed files", DIM);
         }
@@ -138,7 +133,7 @@ pub fn draw(f: &mut Frame, body: Rect, state: &Stashes) {
         });
     } else {
         let file = &files[state.file];
-        let inner = content(
+        let inner = pane(
             f,
             body,
             &format!("{} · {}", file.section, file.file.name()),

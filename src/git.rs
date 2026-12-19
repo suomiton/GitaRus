@@ -264,6 +264,7 @@ pub struct Commit {
 pub struct Row {
     pub lane: String,
     pub commit: Option<Commit>,
+    pub file: Option<File>,
 }
 
 #[derive(Clone, Debug)]
@@ -281,12 +282,13 @@ pub struct Comparison {
 
 pub struct Patch {
     pub lines: Vec<String>,
+    pub raw: Vec<u8>,
     pub truncated: bool,
     pub match_line: usize,
 }
 
 pub const PREVIEW_BYTES: usize = 96 * 1024;
-const PAGE: usize = 72;
+pub(crate) const PAGE: usize = 72;
 
 impl Repo {
     pub fn discover(dir: &Path) -> Result<Self> {
@@ -476,6 +478,17 @@ impl Repo {
         job: &Job,
         all: bool,
         search: Option<&Search>,
+        page: impl FnMut(Vec<Row>, bool) -> bool,
+    ) -> Result<()> {
+        self.history_including(job, all, search, None, page)
+    }
+
+    pub fn history_including(
+        &self,
+        job: &Job,
+        all: bool,
+        search: Option<&Search>,
+        extra: Option<&str>,
         mut page: impl FnMut(Vec<Row>, bool) -> bool,
     ) -> Result<()> {
         // An unborn branch is a valid, empty history. --all can still have other refs.
@@ -499,6 +512,9 @@ impl Repo {
         ]);
         if all {
             cmd.arg("--all");
+        }
+        if let Some(id) = extra {
+            cmd.arg(id);
         }
         if let Some(q) = search {
             if !q.term.is_empty() {
@@ -535,6 +551,7 @@ impl Repo {
                     ensure!(cols.len() == 5, "Incomplete Git history record");
                     rows.push(Row {
                         lane: lane.to_owned(),
+                        file: None,
                         commit: Some(Commit {
                             id: cols[0].into(),
                             author: label(cols[1]),
@@ -547,6 +564,7 @@ impl Repo {
                     rows.push(Row {
                         lane: label(&line),
                         commit: None,
+                        file: None,
                     });
                 }
                 if rows.len() >= PAGE || (first_hit && !rows.is_empty()) {
@@ -680,6 +698,7 @@ impl Repo {
                 let metadata = self.root.join(&file.path).symlink_metadata()?;
                 if !(metadata.is_file() || metadata.is_symlink()) {
                     return Ok(Patch {
+                        raw: Vec::new(),
                         lines: vec![
                             if file.untracked_directory() {
                                 "Enter to list files in this directory"
@@ -700,7 +719,16 @@ impl Repo {
                 return read_patch(job, cmd, &codes, limit, needle);
             }
             Source::Work(side) => {
-                let mut cmd = self.cmd(&["diff", "-M"]);
+                let mut cmd = self.cmd(&[
+                    "-c",
+                    "diff.suppressBlankEmpty=false",
+                    "diff",
+                    "-M",
+                    "--full-index",
+                    "--unified=3",
+                    "--submodule=short",
+                ]);
+                cmd.env("LC_ALL", "C");
                 cmd.args(options);
                 if *side == Side::Staged {
                     cmd.arg("--cached");
@@ -743,6 +771,7 @@ fn read_patch(
         Ok((
             Patch {
                 lines,
+                raw: bytes,
                 truncated,
                 match_line,
             },

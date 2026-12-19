@@ -134,7 +134,7 @@ impl App {
         });
     }
 
-    fn write_files(
+    pub(super) fn write_files(
         &mut self,
         notice: &str,
         write: impl FnOnce(&crate::git::Repo, &super::Sender<Msg>) -> Option<Result<String>>
@@ -265,7 +265,7 @@ impl super::ChangesState {
             .is_some_and(|s| !s.section(Side::Staged).is_empty())
     }
 
-    pub(super) fn actions(&self, actions: &mut Vec<super::Action>) {
+    pub(super) fn actions(&self, actions: &mut Vec<super::Action>, can_select_hunks: bool) {
         use super::Action;
         if let Some((side, file)) = self.selected() {
             actions.extend([
@@ -274,6 +274,9 @@ impl super::ChangesState {
                 Action::Section,
                 Action::EditFile,
             ]);
+            if can_select_hunks {
+                actions.push(Action::Hunks);
+            }
             if *side != Side::Conflicted {
                 actions.push(Action::Revert);
             }
@@ -304,6 +307,7 @@ impl super::ChangesState {
         use super::Action;
         Some(match key {
             KeyCode::Char(' ') => Action::Index,
+            KeyCode::Char('h') => Action::Hunks,
             KeyCode::Char('e') => Action::EditFile,
             KeyCode::Char('x') => Action::Mark,
             KeyCode::Char('r') => Action::Revert,

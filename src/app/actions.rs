@@ -10,10 +10,16 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub enum Action {
+    MarkBase(super::Endpoint),
+    Compare(super::Endpoint, super::Endpoint),
+    FileHistory(crate::file_history::FileRevision),
+    Blame(crate::file_history::FileRevision, bool),
+    Back,
     Copy(Value),
     EditFile,
     Ignore(crate::git::File),
     Index,
+    Hunks,
     Revert,
     Mark,
     Section,
@@ -43,8 +49,17 @@ pub enum Action {
 impl Action {
     pub fn title(&self, app: &App) -> String {
         match self {
+            Self::MarkBase(target) => format!("Mark comparison base · {}", target.label()),
+            Self::Compare(base, target) => {
+                format!("Compare {:.8} → {:.8} · {}", base.id, target.id, base.name)
+            }
+            Self::FileHistory(_) => "Show file history".into(),
+            Self::Blame(_, true) => "Blame before deletion".into(),
+            Self::Blame(_, false) => "Blame file".into(),
+            Self::Back => "Return  ·  Esc".into(),
             Self::Copy(value) => format!("Copy {}", value.kind()),
             Self::EditFile => "Open file in editor  ·  e".into(),
+            Self::Hunks => "Select hunks or lines  ·  h".into(),
             Self::Ignore(_) => "Ignore in root .gitignore…".into(),
             Self::Index => {
                 if app
@@ -121,6 +136,16 @@ impl Action {
 impl App {
     pub fn actions(&self) -> Vec<Action> {
         let mut actions = Vec::new();
+        if self.mode().is_some() {
+            self.investigation_actions(&mut actions);
+            self.copy_actions(&mut actions);
+            if self.view == View::Files && self.preview.patch.as_ref().is_some_and(|p| p.truncated)
+            {
+                actions.push(Action::More);
+            }
+            actions.extend([Action::Back, Action::Quit]);
+            return actions;
+        }
         let status = self.changes.status.as_ref();
         if matches!(self.focused_view(), View::Changes | View::Branches)
             && let Some(status) = status
@@ -136,7 +161,9 @@ impl App {
                 }
                 self.branches.actions(status, &mut actions);
             }
-            View::Changes => self.changes.actions(&mut actions),
+            View::Changes => self
+                .changes
+                .actions(&mut actions, self.preview.can_select_hunks),
             View::History | View::Files => {
                 self.history.actions(self.view, &mut actions);
                 if self.view == View::History
@@ -163,6 +190,7 @@ impl App {
                 }
             }
         }
+        self.investigation_actions(&mut actions);
         self.copy_actions(&mut actions);
         if self.view == View::History {
             actions.extend([Action::ToggleBranches, Action::ToggleDetails]);
@@ -205,7 +233,9 @@ impl App {
         if let Some(file) = file {
             actions.push(Action::Copy(Value::Path(file.path.as_os_str().to_owned())));
         }
-        if self.view.is_history()
+        if let Some((_, target)) = self.comparison() {
+            actions.push(Action::Copy(Value::Hash(target.id.clone())));
+        } else if self.view.is_history()
             && let Some(commit) = self.history.active().selected()
         {
             actions.push(Action::Copy(Value::Hash(commit.id.clone())));
@@ -326,6 +356,14 @@ impl App {
     }
     pub(super) fn act(&mut self, action: Action) {
         match action {
+            Action::MarkBase(base) => {
+                self.notice = Some(format!("Comparison base · {}", base.label()));
+                self.base = Some(base);
+            }
+            Action::Compare(from, to) => self.compare(from, to),
+            Action::FileHistory(file) => self.file_history(file),
+            Action::Blame(file, deleted) => self.blame(file, deleted),
+            Action::Back => self.back(),
             Action::Copy(value) => self.copy(value),
             Action::Ignore(file) => self.review("Checking .gitignore…", move |repo, job| {
                 crate::ignore::Ignore::review(&repo, job, file).map(|rule| Popup::Ignore(rule, 0))
@@ -338,6 +376,7 @@ impl App {
                 }
             }
             Action::Index => self.stage_selection(),
+            Action::Hunks => self.select_hunks(),
             Action::Revert => self.review_revert(),
             Action::Mark => self.toggle_mark(),
             Action::Section => self.switch_section(),

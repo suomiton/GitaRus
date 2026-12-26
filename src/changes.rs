@@ -8,6 +8,7 @@ pub struct PushTarget {
     local: OsString,
     remote: String,
     destination: OsString,
+    urls: Vec<String>,
     set_upstream: bool,
 }
 
@@ -88,23 +89,32 @@ impl Repo {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullSource {
     pub local: OsString,
     pub remote: OsString,
     pub reference: OsString,
+    /// The remote's address, so a changed URL also counts as a changed source.
+    pub url: Option<String>,
 }
 
 impl PullSource {
-    pub fn description(&self) -> String {
-        format!(
-            "Rebase {} onto {} from {}?",
-            self.local.to_string_lossy(),
-            self.reference.to_string_lossy(),
-            self.remote.to_string_lossy()
-        )
+    // branch.<name>.remote can also hold a URL.
+    pub fn remote_label(&self) -> String {
+        label(&crate::url::redact(&self.remote.to_string_lossy()))
     }
 
+    pub fn display(&self) -> String {
+        let reference = self.reference.to_string_lossy();
+        let branch = label(reference.strip_prefix("refs/heads/").unwrap_or(&reference));
+        if self.remote == "." {
+            format!("local branch {branch}")
+        } else {
+            format!("{}/{branch}", self.remote_label())
+        }
+    }
+
+    /// Sync always rebases onto the configured upstream before it pushes.
     pub fn pull(&self, repo: &Repo) -> Result<()> {
         let status = repo.status(&Job::default())?;
         ensure!(
@@ -187,7 +197,7 @@ impl BranchSync {
             Some(source) => format!(
                 "Pull {} from {} and rebase {}.\nThen push to {destination}.",
                 source.reference.to_string_lossy(),
-                source.remote.to_string_lossy(),
+                source.remote_label(),
                 source.local.to_string_lossy()
             ),
             None => format!(
@@ -420,6 +430,7 @@ impl Repo {
                 local: local.clone(),
                 remote: remote.to_owned(),
                 destination,
+                urls: crate::remotes::push_urls(self, job, remote)?,
                 set_upstream: upstream_remote.is_empty(),
             });
         } else {
@@ -506,7 +517,7 @@ impl Repo {
     }
 }
 
-fn push_remote_name<'a>(remotes: &'a str, configured: &'a str) -> Option<&'a str> {
+pub(crate) fn push_remote_name<'a>(remotes: &'a str, configured: &'a str) -> Option<&'a str> {
     if !configured.is_empty() {
         return remotes.lines().find(|name| *name == configured);
     }

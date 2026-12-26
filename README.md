@@ -20,11 +20,13 @@ In the folder you want to work in, run:
 gitarus
 ```
 
-GitaRus opens the existing Git working tree from any subdirectory. If it finds no repository, press `Enter` to set one up in the displayed folder or `Esc` to quit.
+GitaRus opens the existing Git working tree from any subdirectory. If it finds no repository, press `Enter` to set one up in the displayed folder, `c` to clone one, or `Esc` to quit.
 
 The initial branch defaults to Git’s `init.defaultBranch`, or `main` if unset. You can also set an author name and email for this repository and add a URL for `origin`. Leave these fields blank to keep your usual Git identity and skip adding a remote. If you add `origin`, the header still shows **Remote none** until the branch starts tracking a remote branch, usually on its first push.
 
 Use `Tab` or ↑ and ↓ to move between fields. Press `Enter` on **Create repository** to initialize the folder and open **Changes**. Setup leaves existing files untouched and unstaged. It does not create a commit or contact a remote. Press `Esc` before creating to return to the opening screen.
+
+To clone, enter a URL or local path as the source. GitaRus suggests a folder name, which you can replace with any new or empty folder. A relative path starts from the displayed folder and `~/` from your home folder. Review the full destination, then press `Enter` to clone. Git connects only at this point and can ask for credentials or a host key in the terminal. When it finishes, GitaRus opens the new repository. If the clone fails, your entries stay in the form and existing files stay in place.
 
 GitaRus uses your terminal’s palette and background. Set `NO_COLOR=1` for monochrome output. A double border identifies the focused pane.
 
@@ -69,7 +71,15 @@ If a hook stages corrections and the commit fails, GitaRus keeps your message an
 
 **Unpushed** sits above the file list and shows commit subjects alongside their short hashes. It compares your branch with the local record of its push destination. Open **F1 → View unpushed commits** to scroll the full list. Once the destination has loaded, press `p` to review the local branch and destination. Press `Enter` to push or `Esc` to cancel. A first push sets upstream tracking when the branch has none.
 
-Press `s` in Changes to review the configured upstream, then `Enter` to pull with rebase. Commit or stash tracked changes first. Unrelated untracked files can stay in place. If an incoming change would overwrite one, Git stops and identifies the path.
+Press `s` in Changes to review a pull. The configured upstream is preselected. Choose how to integrate it with ↑ and ↓, then press `Enter`.
+
+- **Rebase** replays your local commits onto the source. The replayed commits get new IDs.
+- **Merge** creates a merge commit if the branches diverged.
+- **Fast-forward only** moves the branch if it has no local commits missing from the source, and stops otherwise.
+
+GitaRus preselects the strategy from your Git settings `branch.<name>.rebase`, `pull.rebase` and `pull.ff`, and rebases if none are set. Press `Tab` to pull once from another fetched branch without changing the upstream. If the branch has no upstream, this list opens first.
+
+Commit or stash tracked changes before pulling. Unrelated untracked files can stay in place. If an incoming change would overwrite one, Git stops and identifies the path. If a pull pauses on conflicts, continue or abort it from `F1` in Changes.
 
 ## Explore history
 
@@ -115,6 +125,19 @@ Choose **Reset branch to this commit** on an earlier commit to move the current 
 - **Mixed reset** replaces the index with the selected commit and keeps working files intact. Changes present only in the index are lost.
 - **Hard reset** replaces the index and tracked files with the selected commit. It discards staged and unstaged tracked edits and may delete untracked files that obstruct the reset. Press `Enter` again to confirm.
 
+## Tag a commit
+
+Select a commit in **History** and choose **F1 → Create tag here**. Enter a name. Leave the message blank for a lightweight tag or add one for an annotated tag, using `F3` for a new line. The tag stays local until you push it. GitaRus never replaces an existing tag.
+
+Choose **F1 → View tags** to list tags, newest first. Press `Enter` to see the full ref, target commit, tagger and message. An annotated tag has its own object ID, separate from the commit it points to. Open `F1` or use a shortcut on the selected tag.
+
+- **Show target in history** (`g`) selects the tagged commit in the graph.
+- **Push tag to a remote** (`p`) sends only this tag after you choose a remote and review its destination. Pushing a branch never sends tags.
+- **Delete local tag** (`d`) leaves copies on remotes in place.
+- **Delete tag on a remote** asks you to type the full name, such as `origin/v1.0`. Git deletes the tag only if it still matches your local copy.
+
+If a remote has several push URLs, Git updates them one by one. After a failure, check each destination, since some may have changed.
+
 ## Stash unfinished work
 
 In **Changes**, choose **F1 → Stash changes**. Type an optional message and review the listed staged and unstaged edits with ↑ and ↓. This covers the whole working tree, regardless of marks. Press `Tab` to include untracked files or leave them out. Edits inside submodules stay in their own working trees. Press `Enter` to save and clear the listed changes, or `Esc` to cancel.
@@ -149,6 +172,21 @@ Press `v` on any tab to open **Console output** across the bottom of the termina
 
 Use `Shift + Page Up` or `Shift + Page Down` to scroll through recent output and `End` to follow it live again. Press `v` to hide the panel. The most recent 1,024 transcript rows stay in memory until you quit.
 
+## Manage remotes
+
+Choose **F1 → Manage remotes** in **Branches** or the History branch tree. It’s available before you’ve added any. Each remote shows its fetch address, and its push destination if that differs.
+
+- **Add** (`a`) takes a name, a fetch URL and an optional push URL. Leave the push URL blank to let Git choose, normally the fetch URL. The review names the address if your Git settings rewrite it.
+- **Edit URLs** (`e`) changes either address. Fetched branches stay as they are until the next fetch.
+- **Rename** (`r`) also renames the fetched branches and updates the branches that track this remote.
+- **Remove** (`d`) lists the fetched branches it deletes and the branches that lose their upstream. The server stays unchanged.
+
+These actions change only this repository’s configuration and don’t contact a server. To edit a remote with several URLs or one defined outside `.git/config`, use Git directly.
+
+GitaRus hides passwords and tokens in URLs on screen, in Console output and in errors. Git still stores them as plain text in `.git/config`, so use a credential helper instead where you can.
+
+If you do put credentials in a URL, percent-encode special characters, such as `%40` for `@` and `%2F` for `/`. Otherwise GitaRus may mistake part of a password for the host and show it. If an edit makes a hidden credential hard to tell from the rest of the URL, clear the field and enter the URL again.
+
 ## Work with branches
 
 The **Branches** tab shows local branches and each remote in separate trees. It splits branch names at each slash. For example, `feature/ui/buttons` appears as the branch `buttons` inside the folders `feature` and `ui`. The current branch is marked with an asterisk and its folders open on entry.
@@ -159,6 +197,7 @@ Use ↑ and ↓ to move between visible rows. Press → to expand a folder or �
 
 - Press `n` or choose **Create branch** to create and check out a local branch at the selected commit. Before the first commit, this names the initial branch. To publish it, choose **Sync branch** on the current branch or press `p` in **Changes**. Confirm the displayed remote and branch. A remote can have any name, such as `team` or `fork`.
 - In either tree, choose **F1 → Rename local branch** on a local branch. Edit the existing name and press `Enter` to confirm or `Esc` to cancel. Git preserves upstream tracking and refuses to overwrite an existing branch. Published names stay unchanged.
+- Choose **F1 → Set upstream** or **Change upstream** on a local branch, then pick a fetched remote branch. Type to filter the list. Or select the remote branch and choose **Set as upstream of …** for the checked-out branch. Review the old and new upstream and where pushes will go before pressing `Enter`. A separately configured push destination stays the same. **Unset upstream** stops tracking.
 - To switch branches, highlight a branch, press `Enter` to review the checkout, then press `Enter` to confirm. For a remote branch, you can edit the suggested local tracking branch name before confirming.
 - To merge, commit or stash tracked changes, check out the destination branch, highlight a local or fetched source branch, then press `F1` and choose **Merge … into …**. Review the incoming commits and fast-forward status, then press `Enter` to merge or `Esc` to cancel. A remote-tracking source uses its last fetched commit.
 - To rebase, check out the branch whose commits you want to replay, highlight the local or fetched branch to use as its new base, and press `F1`. For example, choose **Rebase feature/login onto upstream/main**. The preview lists the commits Git expects to replay. Press `Enter` to confirm or `Esc` to cancel. Replayed commits get new IDs.
@@ -188,7 +227,7 @@ Use ↑ and ↓ to move between visible rows. Press → to expand a folder or �
 | r in Changes | Review and revert the marked files or the highlighted file |
 | Shift / F4 in Changes | Jump to the next file section |
 | c / p in Changes | Commit staged changes / push the current branch |
-| s | Pull with rebase in Changes, search History, or filter Branches |
+| s | Review a pull in Changes, search History, or filter Branches |
 | n | Create and check out a branch from the Branches tab |
 | Page Up / Page Down | Move by several rows |
 | Shift + ← / → | Pan a focused preview horizontally |

@@ -33,6 +33,14 @@ pub enum Action {
     Search,
     ClearSearch,
     Branch(BranchOp),
+    Remotes,
+    SetUpstream(crate::branches::Branch),
+    Upstream(
+        crate::branches::Branch,
+        Option<Box<crate::branches::Branch>>,
+    ),
+    CreateTag(Arc<crate::git::Commit>),
+    Tags,
     OnCommit(Kind, Arc<crate::git::Commit>),
     CheckingBranches,
     FindBranch,
@@ -40,7 +48,10 @@ pub enum Action {
     ToggleBranches,
     ToggleDetails,
     FocusPane(Focus),
-    BranchTip { name: String, oid: String },
+    BranchTip {
+        name: String,
+        oid: String,
+    },
     Parent(usize, String),
     More,
     Refresh,
@@ -80,7 +91,16 @@ impl Action {
             Self::Stash => "Stash changes…".into(),
             Self::Stashes => "View stashes…".into(),
             Self::Push => "Push current branch  ·  p".into(),
-            Self::Pull => "Pull with rebase  ·  s".into(),
+            Self::Pull => "Pull…  ·  s".into(),
+            Self::Remotes => "Manage remotes…".into(),
+            Self::SetUpstream(branch) if branch.tracking.is_some() => "Change upstream…".into(),
+            Self::SetUpstream(_) => "Set upstream…".into(),
+            Self::Upstream(_, None) => "Unset upstream…".into(),
+            Self::Upstream(branch, Some(_)) => {
+                format!("Set as upstream of {}…", branch.display())
+            }
+            Self::CreateTag(_) => "Create tag here…".into(),
+            Self::Tags => "View tags…".into(),
             Self::Outgoing => "View unpushed commits…".into(),
             Self::Search => "Search history…".into(),
             Self::CheckingBranches => "Checking branches for this commit…".into(),
@@ -166,6 +186,12 @@ impl App {
                 .actions(&mut actions, self.preview.can_select_hunks),
             View::History | View::Files => {
                 self.history.actions(self.view, &mut actions);
+                if self.view == View::History
+                    && let Some(commit) = self.history.active().selected()
+                {
+                    actions.push(Action::CreateTag(Arc::new(commit.clone())));
+                }
+                actions.push(Action::Tags);
                 if self.view == View::History
                     && let Some(commit) = self.history.active().selected()
                     && status.and_then(Status::operation_name).is_none()
@@ -413,20 +439,14 @@ impl App {
                     self.notice = Some("Review a push destination in Unpushed first.".into());
                 }
             }
-            Action::Pull => {
-                if let Some(source) = self
-                    .changes
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.pull_source.clone())
-                {
-                    self.branch_dialog(BranchOp::Pull(source));
-                } else {
-                    self.notice = Some(
-                        "Pull requires a configured upstream. Refresh Changes to review it.".into(),
-                    );
-                }
+            Action::Pull => self.pull(),
+            Action::Remotes => self.list_remotes(),
+            Action::SetUpstream(branch) => self.pick(super::picker::Purpose::Upstream(branch)),
+            Action::Upstream(branch, target) => {
+                self.review_upstream(branch, target.map(|target| *target));
             }
+            Action::CreateTag(commit) => self.open_form(super::form::Purpose::CreateTag(commit)),
+            Action::Tags => self.list_tags(),
             Action::Outgoing => self.popup = Some(Popup::Outgoing(0)),
             Action::FindBranch => {
                 self.popup = Some(Popup::BranchFilter {
@@ -545,6 +565,25 @@ impl BranchList {
                 name: name.into(),
             }));
         }
+        if status.and_then(Status::operation_name).is_none() {
+            match selected {
+                Some(local) if local.remote.is_none() => {
+                    actions.push(Action::SetUpstream(local.clone()));
+                    if local.tracking.is_some() {
+                        actions.push(Action::Upstream(local.clone(), None));
+                    }
+                }
+                Some(target) => {
+                    if let Some(current) = self.current().filter(|local| !local.tracks(target)) {
+                        actions.push(Action::Upstream(
+                            current.clone(),
+                            Some(target.clone().into()),
+                        ));
+                    }
+                }
+                None => {}
+            }
+        }
         if let Some(branch) = switchable {
             actions.push(Action::Branch(BranchOp::Remove(branch.clone())));
         }
@@ -556,6 +595,7 @@ impl BranchList {
                 self.selected_remote().cloned(),
             )));
         }
+        actions.push(Action::Remotes);
     }
     fn create_action(&self, status: Option<&Status>) -> Action {
         let base = self.branch().cloned();

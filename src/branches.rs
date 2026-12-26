@@ -3,8 +3,8 @@ use crate::git::{Repo, label, path};
 use crate::process::{Job, checked, run_write};
 use crate::rebase::{PendingRebase, RebaseAction};
 use anyhow::{Context, Result, ensure};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
 
 #[derive(Clone, Debug)]
 pub struct Branch {
@@ -14,6 +14,8 @@ pub struct Branch {
     pub oid: String,
     pub current: bool,
     pub upstream: OsString,
+    /// The configured remote and its branch, even if no tracking ref exists.
+    pub tracking: Option<(String, String)>,
     pub incoming: Option<usize>,
     pub outgoing: Option<usize>,
     pub subject: String,
@@ -74,36 +76,43 @@ pub fn map_ref(pattern: &[u8], destination: &[u8], reference: &[u8]) -> Option<V
 }
 
 impl Repo {
-    pub fn branches(&self, job: &Job) -> Result<Branches> {
-        self.read_branches(job, None)
-    }
-
-    pub fn read_branches(&self, job: &Job, containing: Option<&str>) -> Result<Branches> {
+    pub fn remote_names(&self, job: &Job) -> Result<Vec<String>> {
         let mut remotes = String::from_utf8(job.bytes(self.cmd(&["remote"]))?)?
             .lines()
             .map(str::to_owned)
             .collect::<Vec<_>>();
         remotes.sort();
+        Ok(remotes)
+    }
+
+    pub fn branches(&self, job: &Job) -> Result<Branches> {
+        self.read_branches(job, None)
+    }
+
+    pub fn read_branches(&self, job: &Job, containing: Option<&str>) -> Result<Branches> {
+        let remotes = self.remote_names(job)?;
         let mut specs = Vec::new();
-        let config = self.cmd(&[
-            "config",
-            "--null",
-            "--get-regexp",
-            r"^(remote\..*\.fetch|push\.default)$",
-        ]);
-        let config = job.read(config, &[0, 1], |mut reader| {
-            let mut out = String::new();
-            reader.read_to_string(&mut out)?;
-            Ok((out, false))
-        })?;
+        let mut tracking = BTreeMap::<Vec<u8>, (String, String)>::new();
+        let config = self.config(
+            job,
+            &[],
+            r"^(remote\..*\.fetch|push\.default|branch\..*\.(remote|merge))$",
+        )?;
         let mut prefixes = vec!["refs/heads".to_owned()];
         let mut push_upstream = false;
-        for record in config.split_terminator('\0') {
-            let Some((key, value)) = record.split_once('\n') else {
+        for (key, value) in config {
+            if let Some(name) = key.strip_prefix(b"branch.") {
+                let value = label(&String::from_utf8_lossy(&value));
+                if let Some(name) = name.strip_suffix(b".remote") {
+                    tracking.entry(name.to_vec()).or_default().0 = value;
+                } else if let Some(name) = name.strip_suffix(b".merge") {
+                    tracking.entry(name.to_vec()).or_default().1 = value;
+                }
                 continue;
-            };
+            }
+            let (key, value) = (String::from_utf8(key)?, String::from_utf8(value)?);
             if key == "push.default" {
-                push_upstream = matches!(value, "upstream" | "tracking");
+                push_upstream = matches!(value.as_str(), "upstream" | "tracking");
                 continue;
             }
             let Some((src, dst)) = value.trim_start_matches('+').split_once(':') else {
@@ -178,12 +187,17 @@ impl Repo {
                 oid: String::from_utf8_lossy(oid).into_owned(),
                 current: head == b"*",
                 upstream: path(upstream).into_os_string(),
+                tracking: None,
                 incoming: track_count(pull_track, "behind "),
                 outgoing: track_count(push_track, "ahead "),
                 subject: label(&String::from_utf8_lossy(subject)),
             };
             if let Some(name) = reference.strip_prefix(b"refs/heads/") {
-                items.push(entry(path(name).into_os_string(), None));
+                let mut branch = entry(path(name).into_os_string(), None);
+                branch.tracking = tracking
+                    .remove(name)
+                    .filter(|(remote, merge)| !remote.is_empty() && !merge.is_empty());
+                items.push(branch);
             } else {
                 for spec in &specs {
                     if let Some(name) = spec.branch_name(reference) {
@@ -202,8 +216,11 @@ impl Repo {
 
 #[derive(Clone)]
 pub enum BranchOp {
+    Remote(Box<crate::remotes::Operation>),
+    Upstream(Box<crate::upstream::Upstream>),
+    Tag(Box<crate::tags::Operation>),
     Push(crate::changes::PushTarget),
-    Pull(crate::changes::PullSource),
+    Pull(Box<crate::pull::Pull>),
     Sync(crate::changes::BranchSync),
     Fetch(Option<String>),
     Create {
@@ -238,8 +255,22 @@ impl BranchOp {
                 Some(local.to_string_lossy().into_owned())
             }
             BranchOp::Remove(branch) if branch.remote.is_some() => Some(String::new()),
+            BranchOp::Tag(op) => op.typed_name().map(|_| String::new()),
             _ => None,
         }
+    }
+    pub fn input_label(&self) -> &'static str {
+        match self {
+            Self::Tag(_) => "Remote tag  ",
+            _ => "Branch name  ",
+        }
+    }
+    /// These reviews can list more than fits on the screen.
+    pub fn scrolls(&self) -> bool {
+        matches!(
+            self,
+            Self::Sequence(..) | Self::Remote(_) | Self::Upstream(_) | Self::Tag(_)
+        )
     }
     pub fn apply_input(&mut self, value: Option<&str>) -> Result<(), &'static str> {
         match (self, value) {
@@ -259,6 +290,9 @@ impl BranchOp {
             {
                 return Err("Enter the full remote/branch name shown above.");
             }
+            (BranchOp::Tag(op), value) if op.typed_name().as_deref() != value => {
+                return Err("Enter the full remote/tag name shown above.");
+            }
             _ => {}
         }
         Ok(())
@@ -266,8 +300,11 @@ impl BranchOp {
 
     pub fn success_message(&self) -> String {
         match self {
+            Self::Remote(op) => op.success_message(),
+            Self::Upstream(op) => op.success_message(),
+            Self::Tag(op) => op.success_message(),
             Self::Push(target) => format!("Pushed to {}", target.display()),
-            Self::Pull(_) => "Pulled with rebase".into(),
+            Self::Pull(pull) => pull.success_message(),
             Self::Sync(sync) => sync.success_message(),
             Self::Fetch(remote) => format!(
                 "Fetched from {}",
@@ -327,8 +364,11 @@ impl BranchOp {
     }
     pub fn title(&self) -> std::borrow::Cow<'static, str> {
         match self {
+            Self::Remote(op) => op.title(),
+            Self::Upstream(op) => op.title(),
+            Self::Tag(op) => op.title(),
             Self::Push(_) => "Push branch",
-            Self::Pull(_) => "Pull with rebase",
+            Self::Pull(_) => "Pull branch",
             Self::Sync(_) => "Sync branch",
             Self::Fetch(_) => "Fetch branches",
             Self::Create { .. } => "Create branch",
@@ -348,8 +388,11 @@ impl BranchOp {
     }
     pub fn description(&self) -> String {
         match self {
+            Self::Remote(op) => op.description(),
+            Self::Upstream(op) => op.description(),
+            Self::Tag(op) => op.description(),
             Self::Push(target) => target.description(),
-            Self::Pull(source) => source.description(),
+            Self::Pull(pull) => pull.description(),
             Self::Sync(sync) => sync.description(),
             Self::Fetch(remote) => format!(
                 "Fetch from {} to update the remote-tracking branches.",
@@ -388,8 +431,11 @@ impl BranchOp {
     }
     pub fn run(&self, repo: &Repo) -> Result<Option<BranchKey>> {
         match self {
+            Self::Remote(op) => op.run(repo).map(|()| None),
+            Self::Upstream(op) => op.run(repo).map(|()| None),
+            Self::Tag(op) => op.run(repo).map(|()| None),
             Self::Push(target) => target.push(repo).map(|()| None),
-            Self::Pull(source) => source.pull(repo).map(|()| None),
+            Self::Pull(pull) => pull.run(repo).map(|()| None),
             Self::Sync(sync) => sync.run(repo).map(|()| None),
             Self::Fetch(remote) => {
                 let mut cmd = repo.cmd(&["fetch"]);

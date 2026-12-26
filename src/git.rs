@@ -84,6 +84,9 @@ impl std::fmt::Display for Side {
     }
 }
 
+/// Configuration keys and values in the order Git reads them.
+pub type Settings = Vec<(Vec<u8>, Vec<u8>)>;
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct PendingMerge {
     source_heads: String,
@@ -98,6 +101,9 @@ pub struct Status {
     pub remote: Option<String>,
     pub tracking: Option<String>,
     pub pull_source: Option<crate::changes::PullSource>,
+    pub pull_defaults: crate::pull::Defaults,
+    /// The effective fetch URL of each remote.
+    pub fetch_urls: std::collections::BTreeMap<String, String>,
     pub unborn: bool,
     pub sequence: Option<crate::recovery::Sequence>,
     pub pending_merge: Option<PendingMerge>,
@@ -374,6 +380,21 @@ impl Repo {
         cmd
     }
 
+    /// Read settings as raw bytes. Branch names and URLs need not be UTF-8.
+    pub(crate) fn config(&self, job: &Job, options: &[&str], pattern: &str) -> Result<Settings> {
+        let mut cmd = self.cmd(&["config"]);
+        cmd.args(options).args(["--null", "--get-regexp", pattern]);
+        Ok(job
+            .bytes_with_codes(cmd, &[0, 1])?
+            .split(|&b| b == 0)
+            .filter(|record| !record.is_empty())
+            .map(|record| match record.iter().position(|&b| b == b'\n') {
+                Some(end) => (record[..end].to_vec(), record[end + 1..].to_vec()),
+                None => (record.to_vec(), b"true".to_vec()), // [pull] rebase
+            })
+            .collect())
+    }
+
     pub fn status(&self, job: &Job) -> Result<Status> {
         self.read_status(job, &["-unormal"])
     }
@@ -398,13 +419,24 @@ impl Repo {
             status.local_branch = Some(branch.to_owned());
         }
         if let Some(branch) = &status.local_branch {
-            let mut key = OsString::from("branch.");
-            key.push(branch);
-            key.push(".remote");
-            let mut cmd = self.cmd(&["config", "--default", "", "--get"]);
-            cmd.arg(key);
-            let name = job.bytes(cmd)?;
-            let name = crate::git::trim_lf(&name);
+            let settings = self.config(
+                job,
+                &[],
+                r"^(branch\..*\.(remote|rebase)|pull\.(rebase|ff)|merge\.ff|remote\..*\.url|url\..*\.insteadof)$",
+            )?;
+            let last = |key: &[u8]| {
+                let mut values = settings.iter().rev();
+                values.find(|(k, _)| k == key).map(|(_, v)| v.as_slice())
+            };
+            let of_branch =
+                |variable: &[u8]| last(&[b"branch.", branch.as_encoded_bytes(), variable].concat());
+            status.pull_defaults = crate::pull::Defaults::new(
+                of_branch(b".rebase").or_else(|| last(b"pull.rebase")),
+                last(b"pull.ff"),
+                last(b"merge.ff"),
+            );
+            status.fetch_urls = crate::remotes::fetch_urls(&settings);
+            let name = of_branch(b".remote").unwrap_or_default();
             if status.tracking.is_some() && !name.is_empty() {
                 let mut reference = OsString::from("refs/heads/");
                 reference.push(branch);
@@ -417,11 +449,16 @@ impl Repo {
                         local: branch.clone(),
                         remote: path(name).into(),
                         reference: path(upstream).into(),
+                        url: status
+                            .fetch_urls
+                            .get(&*String::from_utf8_lossy(name))
+                            .cloned(),
                     });
                 }
             }
             if !name.is_empty() && name != b"." {
-                status.remote = Some(label(&string(name)));
+                // branch.<name>.remote can also hold a URL.
+                status.remote = Some(label(&crate::url::redact(&string(name))));
             }
         }
         if status.pending_rebase.is_none() {

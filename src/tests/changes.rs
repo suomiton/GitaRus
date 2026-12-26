@@ -359,6 +359,11 @@ fn first_push_then_pull_with_rebase_preserves_untracked_and_blocks_dirty_files()
     apply_branch(&mut app);
     assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("rejected")));
     key(&mut app, Esc);
+    // The pull review names the local tip, so wait for the commit made above.
+    let local = f.git(&["rev-parse", "HEAD"]);
+    until(&mut app, &rx, |a| {
+        a.changes.status.as_ref().is_some_and(|s| s.oid == local)
+    });
     key(&mut app, Char('s'));
     assert!(app.pending_branch.is_none());
     apply_branch(&mut app);
@@ -566,12 +571,10 @@ fn pull_rechecks_the_reviewed_upstream_before_fetching() {
     until(&mut app, &rx, |a| a.changes.status.is_some());
     key(&mut app, Char('s'));
     assert!(app.pending_branch.is_none());
-    assert!(screen(&app, 120).contains("refs/heads/source"));
+    assert!(screen(&app, 120).contains("Pull local branch source into main"));
     f.git(&["branch", "--set-upstream-to=other"]);
     apply_branch(&mut app);
-    assert!(
-        matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("source or local branch changed"))
-    );
+    assert!(matches!(&app.popup, Some(Popup::ChangeError(e)) if e.contains("upstream changed")));
     assert_eq!(f.git(&["rev-parse", "HEAD"]), base);
     assert!(!f.root().join(".git/FETCH_HEAD").exists());
 }

@@ -1076,3 +1076,55 @@ fn short_screen(app: &App) -> String {
 mod investigate;
 mod layout;
 mod partial;
+
+fn display(app: &App, width: u16, height: u16) -> String {
+    render(app, width, height)
+        .content
+        .chunks(width as usize)
+        .map(row_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+// Create an empty bare repository to use as a remote.
+fn bare(storage: &TempDir, name: &str) -> String {
+    let path = storage.path().join(name);
+    let path = path.to_str().unwrap();
+    let init = Command::new("git")
+        .args(["init", "--bare", "-qb", "main", path])
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    path.to_owned()
+}
+fn refs(f: &Fixture, repo: &str) -> String {
+    f.git(&["ls-remote", "--refs", repo])
+}
+fn branches_ready(app: &mut App, rx: &Receiver<Msg>) {
+    key(app, KeyCode::BackTab);
+    until(app, rx, |a| {
+        a.branches.branch().is_some() && a.changes.status.is_some()
+    });
+}
+fn select_branch(app: &mut App, name: &str) {
+    key(app, KeyCode::Char('s'));
+    for _ in 0..app.branches.filter.value.chars().count() {
+        key(app, KeyCode::Backspace);
+    }
+    app.paste(name);
+    key(app, KeyCode::Enter);
+    assert_eq!(app.branches.branch().unwrap().display(), name);
+}
+fn error(app: &App) -> String {
+    match &app.popup {
+        Some(Popup::ChangeError(error)) => error.clone(),
+        Some(Popup::BranchAction(dialog)) => dialog.error.clone().unwrap_or_default(),
+        Some(Popup::Form(form)) => form.error.clone().unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+mod clone;
+mod collaboration;
+mod pull;
+mod remotes;
+mod tags;
+mod upstream;

@@ -4,6 +4,7 @@ use crate::branches::{Branch, BranchOp};
 use crate::changes::Draft;
 use crate::console::Console;
 use crate::git::{Commit, File, Side, label};
+use crate::pull::Strategy;
 use crate::reset::{BranchReset, ResetMode};
 use ratatui::prelude::*;
 use ratatui::widgets::{
@@ -12,7 +13,9 @@ use ratatui::widgets::{
 use std::borrow::Cow;
 
 mod blame;
+mod form;
 mod panel;
+mod remotes;
 mod selection;
 mod startup;
 mod stash;
@@ -71,6 +74,16 @@ fn note(f: &mut Frame, area: Rect, msg: &str, color: Color) {
         Paragraph::new(msg).fg(color).wrap(Wrap { trim: false }),
         area,
     );
+}
+
+// Give an error up to half of a small form. Its fields scroll instead.
+fn error_rows(error: Option<&str>, area: Rect) -> u16 {
+    let lines = error.map_or(1, |error| {
+        Paragraph::new(error)
+            .wrap(Wrap { trim: false })
+            .line_count(area.width)
+    });
+    lines.clamp(1, usize::from(area.height / 2).max(1)) as u16
 }
 
 fn error_tail(f: &mut Frame, area: Rect, error: &str) {
@@ -366,6 +379,10 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         Some(Popup::Loading(_)) => " Esc cancel".into(),
         Some(Popup::Ignore(..)) => " Enter append   Esc cancel   ←→ pan rule".into(),
         Some(Popup::Stashes(s)) => stash::hint(&s.page).into(),
+        Some(Popup::Remotes(s)) => remotes::hint(s).into(),
+        Some(Popup::Tags(s)) => remotes::tags_hint(s).into(),
+        Some(Popup::Form(_)) => form::HINT.into(),
+        Some(Popup::Pick(_)) => " Enter choose   ↑↓ select   Esc cancel   Type to filter".into(),
         Some(Popup::StashReview(op, _)) => match op.as_ref() {
             crate::stash::Operation::Save { .. } => {
                 " Tab untracked   Enter stash   Esc cancel   ↑↓ files".into()
@@ -390,8 +407,11 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         Some(Popup::BranchAction(dialog)) if dialog.revert_message().is_some() => {
             " Enter commit  Esc leave staged  ↑↓ scroll".into()
         }
-        Some(Popup::BranchAction(dialog)) if matches!(dialog.operation, BranchOp::Sequence(..)) => {
+        Some(Popup::BranchAction(dialog)) if dialog.operation.scrolls() => {
             " Enter confirm  Esc cancel  ↑↓ scroll".into()
+        }
+        Some(Popup::BranchAction(dialog)) if matches!(dialog.operation, BranchOp::Pull(_)) => {
+            " Enter pull  Esc cancel  ↑↓ strategy  Tab other source  PgUp/PgDn scroll".into()
         }
         Some(Popup::BranchAction(dialog)) if matches!(dialog.operation, BranchOp::Reset(_)) => {
             " ↑↓ mode   Enter select   Esc cancel".into()
@@ -437,7 +457,7 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         }
         None if app.view == View::Changes => {
             format!(
-                " Space stage/unstage   x mark   xx mark all   r revert   e edit   c commit   p push   s pull --rebase\n Tab views   F1 actions   v console   {hints}"
+                " Space stage/unstage   x mark   xx mark all   r revert   e edit   c commit   p push   s pull\n Tab views   F1 actions   v console   {hints}"
             )
         }
         None if app.view == View::History
@@ -499,6 +519,10 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
             );
         }
         Some(Popup::Stashes(s)) => stash::draw(f, body, s),
+        Some(Popup::Remotes(s)) => remotes::draw(f, body, s),
+        Some(Popup::Tags(s)) => remotes::tags(f, body, s),
+        Some(Popup::Form(s)) => form::draw(f, body, s),
+        Some(Popup::Pick(s)) => form::picker(f, body, s),
         Some(Popup::StashReview(op, index)) => stash::review(f, body, op, *index),
         Some(Popup::Loading(task)) => {
             let title = match task {
@@ -888,6 +912,47 @@ fn reset_dialog(f: &mut Frame, area: Rect, reset: &BranchReset, confirm: bool) {
     f.render_widget(paragraph, inner);
 }
 
+/// Draw wrapped text from a stored position. Clamp the position too, so Up
+/// responds immediately at the end.
+fn scrolled(f: &mut Frame, area: Rect, paragraph: Paragraph, scroll: &std::cell::Cell<u16>) {
+    let max = paragraph
+        .line_count(area.width)
+        .saturating_sub(area.height as usize)
+        .min(u16::MAX as usize) as u16;
+    let offset = scroll.get().min(max);
+    scroll.set(offset);
+    f.render_widget(paragraph.scroll((offset, 0)), area);
+}
+
+fn pull_dialog(f: &mut Frame, area: Rect, pull: &crate::pull::Pull, scroll: &std::cell::Cell<u16>) {
+    let width = panel::columns(f.area(), 74);
+    let mut choices = Line::default();
+    for strategy in Strategy::ALL {
+        let name = strategy.name();
+        choices.push_span(if pull.strategy == strategy {
+            text(format!("▸ {name} "), TEAL).bold().reversed()
+        } else {
+            Span::raw(format!("  {name} "))
+        });
+    }
+    let choices = Paragraph::new(choices).wrap(Wrap { trim: false });
+    // The address can be long, so it comes last and the strategy never scrolls.
+    let mut lines = vec![
+        Line::from(text(pull.description(), BLUE).bold()),
+        Line::from(text(pull.effect(), GOLD)),
+        Line::from(pull.tracking_note()),
+    ];
+    lines.extend(pull.address().map(Line::from));
+    let details = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let pinned = choices.line_count(width) as u16;
+    let rows = details.line_count(width).min(area.height as usize) as u16;
+    let inner = panel::dialog(f, area, width, rows.saturating_add(pinned), "Pull branch");
+    let [top, rest] =
+        Layout::vertical([Constraint::Length(pinned), Constraint::Fill(1)]).areas(inner);
+    f.render_widget(choices, top);
+    scrolled(f, rest, details, scroll);
+}
+
 fn input_line(f: &mut Frame, area: Rect, prefix: &str, value: &crate::input::TextInput) {
     let (left, right) = value.parts();
     let cursor = Line::from(format!("{prefix}{left}")).width();
@@ -917,15 +982,7 @@ fn branch_dialog(
             inner
         };
         let paragraph = Paragraph::new(state.description(*step)).wrap(Wrap { trim: false });
-        let max = paragraph
-            .line_count(body.width)
-            .saturating_sub(body.height as usize)
-            .min(u16::MAX as usize) as u16;
-        // Clamp the stored position too so Up responds immediately at the end.
-        let offset = dialog.scroll.get().min(max);
-        dialog.scroll.set(offset);
-        f.render_widget(paragraph.scroll((offset, 0)), body);
-        return;
+        return scrolled(f, body, paragraph, &dialog.scroll);
     }
     if let BranchOp::Integrate(op) = &dialog.operation {
         let inner = panel::dialog(f, area, 80, 13, &dialog.operation.title());
@@ -942,6 +999,9 @@ fn branch_dialog(
         }
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         return;
+    }
+    if let BranchOp::Pull(pull) = &dialog.operation {
+        return pull_dialog(f, area, pull, &dialog.scroll);
     }
     let columns = panel::columns(f.area(), 74);
     let mut description = dialog.operation.description();
@@ -962,20 +1022,28 @@ fn branch_dialog(
     let error_rows = if dialog.error.is_some() { 6 } else { 0 };
     let rows = desc_rows.saturating_add(field_rows + error_rows);
     let inner = panel::dialog(f, area, columns, rows.max(5), &dialog.operation.title());
-    let desc_rows = desc_rows.min(
-        inner
-            .height
-            .saturating_sub(field_rows + u16::from(dialog.error.is_some())),
-    );
+    // A scrolling description can give up half of a short dialog to an error.
+    let error_rows = dialog.error.as_ref().map_or(0, |error| {
+        let lines = Paragraph::new(error.as_str())
+            .wrap(Wrap { trim: false })
+            .line_count(columns) as u16;
+        let most = if dialog.operation.scrolls() {
+            inner.height / 2
+        } else {
+            1
+        };
+        lines.min(most).max(1)
+    });
+    let desc_rows = desc_rows.min(inner.height.saturating_sub(field_rows + error_rows));
     let [desc, field, error] = Layout::vertical([
         Constraint::Length(desc_rows),
         Constraint::Length(field_rows),
         Constraint::Fill(1),
     ])
     .areas(inner);
-    f.render_widget(description, desc);
+    scrolled(f, desc, description, &dialog.scroll);
     if let Some(value) = &dialog.input {
-        input_line(f, field, "Branch name  ", value);
+        input_line(f, field, dialog.operation.input_label(), value);
     }
     if let Some(msg) = &dialog.error {
         error_tail(f, error, msg);

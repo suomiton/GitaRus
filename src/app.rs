@@ -1,12 +1,16 @@
 mod actions;
 pub mod blame;
 mod dialogs;
+pub mod form;
 mod history;
 mod investigate;
 mod navigation;
+pub mod picker;
+pub mod remotes;
 mod search;
 mod selection;
 pub mod stashes;
+pub mod tags;
 mod working_tree;
 
 pub use actions::Action;
@@ -129,6 +133,10 @@ pub enum Popup {
     Loading(Loading),
     Ignore(crate::ignore::Ignore, usize),
     Stashes(Box<stashes::Stashes>),
+    Remotes(Box<remotes::Remotes>),
+    Tags(Box<tags::Tags>),
+    Form(Box<form::EntryForm>),
+    Pick(Box<picker::Picker>),
     StashReview(Box<crate::stash::Operation>, usize),
     Revert(crate::revert::Revert, usize),
     StageWarning(Vec<File>, String),
@@ -681,7 +689,13 @@ impl App {
                     );
                 }
             }
-            Some(Popup::BranchFilter { .. } | Popup::BranchAction(_) | Popup::Search(_)) => {
+            Some(Popup::Form(form)) => form.paste(value),
+            Some(
+                Popup::BranchFilter { .. }
+                | Popup::BranchAction(_)
+                | Popup::Search(_)
+                | Popup::Pick(_),
+            ) => {
                 for c in value.chars().filter(|c| !c.is_control()) {
                     self.key(KeyEvent::from(KeyCode::Char(c)));
                 }

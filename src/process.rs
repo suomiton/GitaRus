@@ -97,7 +97,7 @@ impl Job {
         };
         let errors = thread::spawn(move || {
             let mut message = Vec::new();
-            let mut stderr = stderr;
+            let mut stderr = crate::url::Redacted::new(stderr);
             let _ = stderr.by_ref().take(8192).read_to_end(&mut message);
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
             String::from_utf8_lossy(&message).trim().to_owned()

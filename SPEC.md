@@ -6,7 +6,9 @@ GitaRus is a lightweight Rust terminal client for reviewing, investigating, and 
 
 Discover the working tree from the current directory using `git rev-parse --show-toplevel`, including when launched inside a linked worktree. Open Changes with the current branch and repository name visible. An empty repository opens ready for its first commit. A detached HEAD shows the checked-out commit.
 
-When Git finds no repository, show the current folder and offer to create a repository or quit. Let the user choose the initial branch, optionally override the local author name and email, and optionally add an origin URL. Initialize only after the user selects **Create repository** and confirms with `Enter`. Open Changes with existing files unstaged. Preserve Git errors for inaccessible or broken repositories.
+When Git finds no repository, show the current folder and offer to create a repository, clone one or quit. Let the user choose the initial branch, optionally override the local author name and email, and optionally add an origin URL. Initialize only after the user selects **Create repository** and confirms with `Enter`. Open Changes with existing files unstaged. Preserve Git errors for inaccessible or broken repositories.
+
+For a clone, collect a source and a destination and suggest a folder name from the source. Resolve links and relative parts, then preview the full destination and the redacted source. Accept only a missing or empty folder. Contact the source after confirmation. Resolve and check the destination again just before running Git, and stop if it changed. Hand the terminal to Git for prompts and restore it on every exit. Open the repository only if its root is the reviewed destination. Leave cleanup to Git and keep the form after a failure.
 
 Draw the interface as soon as the repository is identified. Load status and the first page of history independently. Startup needs only local Git data. Fetching is an explicit action.
 
@@ -40,7 +42,7 @@ Use the same padding for every pane, dialog and console panel. Reserve one cell 
 | Enter / Esc | Activate the selected item or return. In a text field, arrows edit or navigate the text and Esc returns to browsing. |
 | F1 | Open or close the Actions popup for the current view. |
 | v | Toggle a bordered, full-width Console output panel beneath the current view. It records repository-changing Git commands and their output. Shift + Page Up / Down scrolls its transcript and End resumes live output. |
-| s | Pull with rebase in Changes, search History, or filter Branches by local or remote-qualified name. |
+| s | Review a pull in Changes, search History, or filter Branches by local or remote-qualified name. |
 | e in Changes | Open the highlighted file’s working copy in the system editor, then refresh the status and patch. |
 | Space / x in Changes | Stage or unstage the highlighted file or all marked files in its section. Use x to toggle marks. |
 | Shift / F4 in Changes | Move to the next populated file section. F4 works when the terminal cannot report a standalone modifier. |
@@ -79,7 +81,7 @@ Unstaging preserves the working copy. Review staged patches in Changes and press
 
 Offer **Copy file path** on working and historical files, **Copy commit hash** in History and **Copy branch name** in both branch trees. Use the complete underlying value, including remote prefixes. Preserve the selection, checkout and index. Report success or an actionable clipboard error. Refuse lossy conversion.
 
-Display unpushed commits above the files and use the local record of the push destination for the comparison. The p shortcut confirms the checked-out branch and its reviewed push destination. The s shortcut confirms the upstream and pulls with rebase with automatic stashing disabled. Git reports any untracked paths that would be overwritten.
+Display unpushed commits above the files and use the local record of the push destination for the comparison. The p shortcut confirms the checked-out branch and its reviewed push destination. The s shortcut reviews the pull source and strategy, with automatic stashing disabled. Git reports any untracked paths that would be overwritten.
 
 ## History and search
 
@@ -109,6 +111,15 @@ Offer these actions through F1 on the History graph, details and search results.
 - Cherry-pick creates a commit with the selected change. Revert stages its inverse, then asks for confirmation of Git’s prepared message. Recheck the staged content and message before committing. Esc at the message leaves the revert pending in Changes. Keep successful commits and preflight failures in History. Clear an empty revert without resetting working files.
 - **Reset branch to this commit** moves HEAD and the checked-out local branch to an earlier ancestor after verifying the reviewed tip. Default to Soft, which keeps the index and working files. Mixed resets the index and keeps working files. Hard replaces the index and tracked files. Warn about lost edits and possible deletion of obstructing untracked files, and require a second confirmation for Hard.
 
+### Tags
+
+List tags through F1 in History with their kind, target, date and subject. Inspect the full ref, the tag object, the target and the message, and locate a target commit in the graph. Bound the message and scroll it by wrapped rows.
+
+- **Create tag here** captures the selected commit. A blank message creates a lightweight tag and any other an annotated one. Refuse existing names.
+- **Delete local tag** removes the full ref only if it still holds the reviewed object.
+- **Push tag to a remote** sends the reviewed object to its full tag ref on the chosen remote. Disable followed tags and submodule pushes. Branch pushes never publish tags.
+- **Delete tag on a remote** requires the typed remote/tag name and a lease on the reviewed object. With several push URLs, warn that Git updates each one separately and avoid claiming that a failure changed nothing.
+
 ## Branches, remotes, and integration
 
 List local branches and group remote-tracking branches by remote. Nest slash-separated branch names under expandable folders. Up and Down move between visible rows. Right expands a folder. Left collapses an open folder or selects the parent of a branch or closed folder. Filtering reveals matching branch paths. Keep names such as `origin/main` and `upstream/main` visible in previews and action labels. Show the current branch, its configured upstream, and ahead/behind counts against the last fetched state.
@@ -121,14 +132,20 @@ Keep the checked-out branch and its configured tracking remote in the header acr
 | Rename local branch | Prefill the selected name in either tree and validate its replacement. Check the reviewed local ref and tip before a non-forcing rename. Keep the renamed row selected, update the header and tracking details, and leave the remote untouched. |
 | Delete branch | Confirm the selected local or remote target. Use Git’s merged-branch check locally. On a remote, require the user to type the full remote/branch name and require its tip to match the selected remote-tracking commit. |
 | Refresh repository | Reread local status, history, and refs. |
+| Manage remotes | List remotes with their effective fetch and push destinations, even when there are none. Add, rename, edit URLs or remove. Preserve an explicit push URL and name any rewritten address. Before removal, list the tracking refs it deletes and the branches it affects. Change only the local repository. |
+| Set, change or unset upstream | Pick a fetched remote branch from either tree. Show the old and new upstream, the counts and the resulting push destination. Leave push settings intact and write only after confirmation. |
 | Fetch branches | Download from the selected remote or all configured fetch targets. Update remote-tracking refs and refresh the graph. The checked-out branch stays in place. |
 | Merge | With `feature/login` checked out, label the action **Merge upstream/main into feature/login**. Preview incoming commits and fast-forward eligibility, then require a clean tracked working tree before running Git’s merge. |
 | Rebase | Label the same selection **Rebase feature/login onto upstream/main**. Preview the commits expected to replay and identify that replayed commits get new IDs. |
-| Pull | Preselect the configured upstream and pull strategy when available. Show the source and offer merge, rebase, or fast-forward only. A one-time source choice leaves tracking configuration intact. |
+| Pull | Preselect the configured upstream and pull strategy when available, and otherwise rebase. Show the source and offer merge, rebase, or fast-forward only. A one-time source choice leaves tracking configuration intact. Recheck the checkout, tip, upstream and remote address on confirmation. |
 | Push | Show local branch, destination remote, and destination branch. Honor the configured push destination, including when it differs from the pull source. A rejection stays visible with Git’s explanation. |
 | Sync branch | On the checked-out branch, confirm the pull source and push destination. Pull with rebase, then push after a successful pull. With no upstream, publish to the reviewed destination and set tracking. |
 
-If a branch has no upstream, open the source picker for pull. Offer **Set as upstream** as a separate action. A fork workflow must support fetching and rebasing onto `upstream/main`, then pushing the feature branch to `origin`.
+If a branch has no upstream, open the source picker for pull. Offer **Set as upstream** as a separate action. Picking a branch or remote only returns the selection and never changes configuration. A fork workflow must support fetching and rebasing onto `upstream/main`, then pushing the feature branch to `origin`.
+
+### Remote URLs
+
+Hide embedded passwords, tokens and secret query parameters in previews, fields, the transcript, forwarded output and errors. Preserve SSH user names and local paths. Pass Git the original value. Cover an unfinished URL while it is typed. If an edit makes a credential indistinguishable from the host or path, keep it covered and refuse to submit until the field is cleared. Warn before Git stores a credential in its configuration.
 
 ### Interrupted operations and conflicts
 
@@ -148,5 +165,6 @@ Keep Git I/O off the input and rendering loop. Page the graph, request patches o
 | 2. Local changes | In a disposable repository, stage a file, edit it again, and commit. Verify that only the staged version entered history. Exercise unstage, first commit, and branch switching with local edits. |
 | 3. Remotes and recovery | Use two local bare remotes as origin and upstream. Fetch, pull with rebase, trigger a conflict, close and reopen GitaRus, resolve and continue, then push to the chosen remote. Exercise merge and rebase abort paths and a rejected push. |
 | 4. Precise staging and investigation | Stage one line, commit it, compare against the original branch, follow a rename and use blame to locate the new commit. Confirm the remaining edits are unstaged. |
+| 5. Forks and releases | Clone a local fork, add its upstream, change tracking, pull from upstream and push a single tag to origin. Verify the remote refs, local tracking and separate branch push destination. |
 
 An interactive rebase todo editor remains a later extension.

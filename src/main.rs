@@ -4,6 +4,7 @@ mod branch_list;
 mod branches;
 mod changes;
 mod clipboard;
+mod clone;
 mod commit_action;
 mod console;
 mod editor;
@@ -14,13 +15,18 @@ mod input;
 mod integration;
 mod patch_selection;
 mod process;
+mod pull;
 mod rebase;
 mod recovery;
+mod remotes;
 mod reset;
 mod revert;
 mod startup;
 mod stash;
+mod tags;
 mod ui;
+mod upstream;
+mod url;
 
 use anyhow::{Result, ensure};
 use app::{App, Msg};
@@ -145,8 +151,29 @@ fn run_foreground(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> Res
         app.finish_change(op, outcome);
     }
     drop(region);
+    resume(
+        terminal,
+        matches!(repo.console.output, WriteOutput::Terminal),
+    )
+}
+
+/// Leave the interface while Git uses the terminal, then return to it whether
+/// or not the work succeeded.
+fn with_terminal<T>(
+    terminal: &mut ratatui::DefaultTerminal,
+    work: impl FnOnce() -> T,
+) -> Result<T> {
+    terminal.show_cursor()?;
+    input_mode(false)?;
+    ratatui::try_restore()?;
+    let result = work();
+    resume(terminal, true)?;
+    Ok(result)
+}
+
+fn resume(terminal: &mut ratatui::DefaultTerminal, left_screen: bool) -> Result<()> {
     crossterm::terminal::enable_raw_mode()?;
-    if matches!(repo.console.output, WriteOutput::Terminal) {
+    if left_screen {
         crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
     }
     crossterm::execute!(
@@ -166,15 +193,18 @@ fn run() -> Result<()> {
 
 Usage: gitarus
 
-Open the current Git working tree or set up a new repository in this folder.
+Open the current Git working tree. Outside one, set up a new repository in
+this folder or clone an existing one.
 Minimum width is 500 pixels, or 60 columns if pixel size is unavailable.
 Tab switches views, F1 opens actions, and v toggles Console output.
 Enter opens a pane or selection and Esc returns.
 
 In Changes, x marks a file, x x marks the section, Space stages or unstages,
-and r reviews a revert. Use e to edit, c to commit, p to push, or s to pull
-with rebase. Open F1 to amend the last commit, ignore an untracked path,
-stash changes or view stashes. Tab toggles untracked files when saving.
+and r reviews a revert. Use e to edit, c to commit, p to push, or s to pull.
+In the pull review, use Up and Down to choose rebase, merge or fast-forward
+only, and Tab to pull once from another branch. Open F1 to amend the last
+commit, ignore an untracked path, stash changes or view stashes. Tab toggles
+untracked files when saving.
 In the stash list, Enter inspects files and F1 offers Apply, Pop and Drop.
 
 Press h on a modified file to select hunks. Use l for lines, x to anchor
@@ -191,8 +221,11 @@ On a commit, F1 offers detached checkout, creating a branch here,
 cherry-pick and revert. Review the revert message before committing.
 Reset to an earlier commit with Soft, Mixed or Hard. Hard asks twice.
 If Git pauses, open F1 in Changes to continue, skip or abort.
+F1 also creates a tag on the selected commit and lists all tags. In the list,
+Enter inspects a tag, p pushes it to a remote and d deletes it locally.
 
-Use F1 in either branch tree to rename a local branch. F1 also offers Copy
+Use F1 in either branch tree to rename a local branch, set its upstream or
+manage remotes. Credentials in remote URLs stay hidden. F1 also offers Copy
 for the selected branch name, full commit hash or repository-relative path."
             );
             return Ok(());

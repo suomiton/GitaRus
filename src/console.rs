@@ -1,7 +1,7 @@
 //! Bounded transcript of repository-changing Git commands and their output.
 use crate::app::Msg;
+use crate::url::Redacted;
 use std::collections::VecDeque;
-use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc::Sender};
@@ -117,7 +117,7 @@ impl Console {
         };
         let args = std::iter::once(cmd.get_program())
             .chain(cmd.get_args())
-            .map(quote)
+            .map(|arg| quote(&crate::url::redact(&arg.to_string_lossy())))
             .collect::<Vec<_>>()
             .join(" ");
         run.line(Kind::Command, &format!("$ {args}"));
@@ -125,14 +125,13 @@ impl Console {
     }
 }
 
-fn quote(value: &OsStr) -> String {
-    let value = value.to_string_lossy();
+fn quote(value: &str) -> String {
     if !value.is_empty()
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_./:=@%+,-".contains(&b))
     {
-        value.into_owned()
+        value.to_owned()
     } else {
         format!("'{}'", value.replace('\'', "'\\''"))
     }
@@ -155,9 +154,9 @@ impl Run {
             last_cr: false,
         }
     }
-    pub fn reader<R: Read>(&self, reader: R, kind: Kind) -> LoggedReader<R> {
+    pub fn reader<R: Read>(&self, reader: R, kind: Kind) -> LoggedReader<Redacted<R>> {
         LoggedReader {
-            reader,
+            reader: Redacted::new(reader),
             stream: self.stream(kind),
         }
     }

@@ -1,4 +1,5 @@
 use super::{App, BranchDialog, BranchOp, Draft, KeyCode, Popup, Side, View, shifted};
+use crate::pull::Strategy;
 use crate::reset::ResetMode;
 impl App {
     pub(super) fn popup_key(&mut self, popup: Popup, code: KeyCode) {
@@ -21,6 +22,10 @@ impl App {
                 }
             },
             Popup::Stashes(state) => self.stash_key(state, code),
+            Popup::Remotes(state) => self.remotes_key(state, code),
+            Popup::Tags(state) => self.tags_key(state, code),
+            Popup::Form(form) => self.form_key(form, code),
+            Popup::Pick(picker) => self.picker_key(picker, code),
             Popup::StashReview(op, index) => self.stash_review_key(op, index, code),
             Popup::Loading(task) => match code {
                 Esc => match task {
@@ -161,13 +166,22 @@ impl App {
                     self.pending_branch = Some(dialog);
                 }
             }
+            Tab if let BranchOp::Pull(pull) = dialog.operation => {
+                let checkout = pull.checkout.clone();
+                self.pick(super::picker::Purpose::PullSource(checkout, Some(pull)));
+            }
             code => {
+                let delta = match code {
+                    Up | Left => -1,
+                    Down | Right => 1,
+                    _ => 0,
+                };
+                if let BranchOp::Pull(pull) = &mut dialog.operation {
+                    let all = Strategy::ALL;
+                    let index = all.iter().position(|&s| s == pull.strategy).unwrap();
+                    pull.strategy = all[shifted(index, delta, all.len())];
+                }
                 if let BranchOp::Reset(reset) = &mut dialog.operation {
-                    let delta = match code {
-                        Up | Left => -1,
-                        Down | Right => 1,
-                        _ => 0,
-                    };
                     let modes = ResetMode::MODES;
                     let index = modes.iter().position(|&mode| mode == reset.mode).unwrap();
                     reset.mode = modes[shifted(index, delta, modes.len())];
@@ -175,15 +189,21 @@ impl App {
                 if let Some(value) = &mut dialog.input {
                     value.key(code);
                 }
-                if matches!(dialog.operation, BranchOp::Sequence(..)) {
+                let pull = matches!(dialog.operation, BranchOp::Pull(_));
+                if pull || dialog.operation.scrolls() {
                     let scroll = dialog.scroll.get();
                     dialog.scroll.set(match code {
+                        // Up and Down choose the strategy of a pull. Page by
+                        // one row, so even a tiny terminal shows every row.
+                        Up | Down if pull => scroll,
+                        PageUp if pull => scroll.saturating_sub(1),
+                        PageDown if pull => scroll.saturating_add(1),
                         Up => scroll.saturating_sub(1),
                         Down => scroll.saturating_add(1),
                         PageUp => scroll.saturating_sub(5),
                         PageDown => scroll.saturating_add(5),
-                        Home => 0,
-                        End => u16::MAX,
+                        Home if dialog.input.is_none() => 0,
+                        End if dialog.input.is_none() => u16::MAX,
                         _ => scroll,
                     });
                 }

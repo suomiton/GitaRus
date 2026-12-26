@@ -83,7 +83,9 @@ fn transcript_only_records_repository_writes_including_failures() {
     crate::branches::BranchOp::Fetch(Some("origin".into()))
         .run(&repo)
         .unwrap();
-    crate::branches::BranchOp::Pull(repo.status(&Job::default()).unwrap().pull_source.unwrap())
+    let status = repo.status(&Job::default()).unwrap();
+    let checkout = crate::pull::Checkout::review(&status).unwrap();
+    crate::branches::BranchOp::Pull(Box::new(checkout.upstream_pull().unwrap()))
         .run(&repo)
         .unwrap();
     assert!(run_write(repo.cmd(&["branch", "-d", "missing"])).is_err());

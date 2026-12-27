@@ -134,6 +134,19 @@ impl Job {
             Ok((bytes, false))
         })
     }
+
+    /// A file holds the input, so Git can neither block on it nor on us.
+    pub fn bytes_with_input(&self, command: GitCommand, input: &[u8]) -> Result<Vec<u8>> {
+        use std::io::Seek;
+        let mut file = tempfile::tempfile()?;
+        file.write_all(input)?;
+        file.rewind()?;
+        self.read_with_stdin(command, &[0], file.into(), |mut reader| {
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes)?;
+            Ok((bytes, false))
+        })
+    }
 }
 
 pub(crate) fn checked(cmd: GitCommand) -> Result<Vec<u8>> {

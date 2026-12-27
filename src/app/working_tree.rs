@@ -54,6 +54,7 @@ impl App {
         }
     }
     pub(super) fn accept_status(&mut self, status: Outcome<Status>) {
+        self.invalidate_saved_changes();
         match status {
             Ok(status) => self.replace_status(status),
             Err(error) => {
@@ -301,7 +302,18 @@ impl super::ChangesState {
             actions.extend([Action::Amend, Action::Stash]);
         }
         actions.push(Action::Stashes);
-        actions.extend([Action::Outgoing, Action::Push, Action::Pull]);
+        actions.extend([Action::Outgoing, Action::Push]);
+        if let Some(status) = &self.status
+            && !status.unborn
+            && status.operation_name().is_none()
+            && let Some(branch) = &status.local_branch
+            && self.outgoing.as_ref().is_some_and(|o| o.target.is_some())
+        {
+            let mut local = std::ffi::OsString::from("refs/heads/");
+            local.push(branch);
+            actions.push(Action::ForcePush(local));
+        }
+        actions.push(Action::Pull);
     }
     pub(super) fn shortcut(key: KeyCode) -> Option<super::Action> {
         use super::Action;

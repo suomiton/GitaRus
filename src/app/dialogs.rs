@@ -66,22 +66,10 @@ impl App {
                 }
             }
             Popup::Outgoing(i) => self.outgoing_key(i, code),
-            Popup::Actions(actions, i) => match code {
-                Esc | F(1) => self.commit_branches_task.invalidate(),
-                Enter if !matches!(actions[i], super::Action::CheckingBranches) => {
-                    self.commit_branches_task.invalidate();
-                    self.act(actions[i].clone());
-                }
-                code => {
-                    let delta = match code {
-                        Up => -1,
-                        Down => 1,
-                        _ => 0,
-                    };
-                    let new = shifted(i, delta, actions.len());
-                    self.popup = Some(Popup::Actions(actions, new));
-                }
-            },
+            Popup::Actions(palette, i) => self.palette_key(palette, i, code),
+            Popup::Finder(finder) => self.finder_key(finder, code),
+            Popup::Reflog(state) => self.reflog_key(state, code),
+            Popup::Restore(review) => self.restore_key(review, code),
             Popup::BranchFilter { previous } => match code {
                 Esc => {
                     self.branches.filter = previous.into();

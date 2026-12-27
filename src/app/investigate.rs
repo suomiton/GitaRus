@@ -87,26 +87,43 @@ impl App {
                 },
                 false,
             ));
-        } else if self.view == View::Files
-            && let Some(file) = self.current_file()
-            && let Some(range) = self.range()
-        {
-            let deleted = file.status == "D";
-            let revision = if deleted {
-                range.parent
-            } else {
-                Some(range.id)
-            };
-            if revision.is_some() {
-                actions.push(Action::Blame(
-                    FileRevision {
-                        path: file.path.clone(),
-                        revision,
-                    },
-                    deleted,
-                ));
+        } else if let Some((file, deleted)) = self.committed_file() {
+            if self.view == View::Files {
+                actions.push(Action::Blame(file.clone(), deleted));
             }
+            actions.push(Action::RestoreFile(file, deleted));
         }
+    }
+
+    // Files has both comparison endpoints. A file history row only has the
+    // selected commit, so resolve its parent in the restore job for deletions.
+    fn committed_file(&self) -> Option<(FileRevision, bool)> {
+        let (file, revision) = match self.view {
+            View::Files => {
+                let file = self.current_file()?;
+                let range = self.range()?;
+                (
+                    file,
+                    if file.status == "D" {
+                        range.parent?
+                    } else {
+                        range.id
+                    },
+                )
+            }
+            View::History if matches!(self.mode(), Some(Mode::File(_))) => {
+                let history = self.history.active();
+                let row = history.rows.get(history.index)?;
+                (row.file.as_ref()?, row.commit.as_ref()?.id.clone())
+            }
+            _ => return None,
+        };
+        let deleted = file.status == "D";
+        let file = FileRevision {
+            path: file.path.clone(),
+            revision: Some(revision),
+        };
+        Some((file, deleted))
     }
 
     fn file_revision(&self) -> Option<FileRevision> {
@@ -156,6 +173,16 @@ impl App {
             error: self.history.detail_error.take(),
         });
         self.focus = Focus::List;
+    }
+
+    // A restore or editor session in a nested view can change the working
+    // copy while its previous patch is still saved in the navigation stack.
+    pub(super) fn invalidate_saved_changes(&mut self) {
+        for visit in &mut self.history.visits {
+            if visit.view == View::Changes {
+                visit.preview.patch = None;
+            }
+        }
     }
 
     pub(super) fn return_from_visit(&mut self) {

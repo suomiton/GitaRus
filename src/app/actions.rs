@@ -1,3 +1,4 @@
+use super::palette::Palette;
 use super::{
     App, BranchDialog, BranchList, BranchOp, Draft, Focus, Form, Integration, IntegrationKind,
     KeyCode, Msg, Popup, RebaseAction, Side, Status, View,
@@ -5,6 +6,7 @@ use super::{
 use crate::branches::Branches;
 use crate::clipboard::Value;
 use crate::commit_action::{CommitAction, Kind};
+use crate::force_push::ForcePush;
 use crate::reset::{BranchReset, ResetMode};
 use std::sync::Arc;
 
@@ -14,9 +16,13 @@ pub enum Action {
     Compare(super::Endpoint, super::Endpoint),
     FileHistory(crate::file_history::FileRevision),
     Blame(crate::file_history::FileRevision, bool),
+    /// The flag marks the version before a deletion.
+    RestoreFile(crate::file_history::FileRevision, bool),
+    FindFile,
     Back,
     Copy(Value),
     EditFile,
+    EditPath(std::path::PathBuf),
     Ignore(crate::git::File),
     Index,
     Hunks,
@@ -28,8 +34,11 @@ pub enum Action {
     Stash,
     Stashes,
     Push,
+    /// Holds the full local ref.
+    ForcePush(std::ffi::OsString),
     Pull,
     Outgoing,
+    Reflog,
     Search,
     ClearSearch,
     Branch(BranchOp),
@@ -67,9 +76,13 @@ impl Action {
             Self::FileHistory(_) => "Show file history".into(),
             Self::Blame(_, true) => "Blame before deletion".into(),
             Self::Blame(_, false) => "Blame file".into(),
+            Self::RestoreFile(_, true) => "Restore version before deletion…".into(),
+            Self::RestoreFile(_, false) => "Restore this version…".into(),
+            Self::FindFile => "Find tracked file…".into(),
             Self::Back => "Return  ·  Esc".into(),
             Self::Copy(value) => format!("Copy {}", value.kind()),
             Self::EditFile => "Open file in editor  ·  e".into(),
+            Self::EditPath(_) => "Open file in editor".into(),
             Self::Hunks => "Select hunks or lines  ·  h".into(),
             Self::Ignore(_) => "Ignore in root .gitignore…".into(),
             Self::Index => {
@@ -91,6 +104,11 @@ impl Action {
             Self::Stash => "Stash changes…".into(),
             Self::Stashes => "View stashes…".into(),
             Self::Push => "Push current branch  ·  p".into(),
+            Self::ForcePush(local) => {
+                let local = local.to_string_lossy();
+                let name = local.strip_prefix("refs/heads/").unwrap_or(&local);
+                format!("Force push {} with lease…", crate::git::label(name))
+            }
             Self::Pull => "Pull…  ·  s".into(),
             Self::Remotes => "Manage remotes…".into(),
             Self::SetUpstream(branch) if branch.tracking.is_some() => "Change upstream…".into(),
@@ -102,7 +120,8 @@ impl Action {
             Self::CreateTag(_) => "Create tag here…".into(),
             Self::Tags => "View tags…".into(),
             Self::Outgoing => "View unpushed commits…".into(),
-            Self::Search => "Search history…".into(),
+            Self::Reflog => "Browse reflog…".into(),
+            Self::Search => "Search history…  ·  s".into(),
             Self::CheckingBranches => "Checking branches for this commit…".into(),
             Self::OnCommit(kind, _) => format!("{}…", kind.title()),
             Self::Branch(BranchOp::Checkout { branch, .. })
@@ -116,8 +135,9 @@ impl Action {
                 "Fetch all remotes…".into()
             }
             Self::Branch(BranchOp::Integrate(op)) => format!("{}…", op.description()),
+            Self::Branch(op @ BranchOp::Create { .. }) => format!("{}…  ·  n", op.title()),
             Self::Branch(op) => format!("{}…", op.title()),
-            Self::FindBranch => "Search branches…".into(),
+            Self::FindBranch => "Search branches…  ·  s".into(),
             Self::ClearSearch => "Return to graph".into(),
             Self::Scope => if app.history.all {
                 "Show current HEAD"
@@ -148,7 +168,7 @@ impl Action {
             Self::Parent(i, hash) => format!("Compare with parent {} · {:.10}", i + 1, hash),
             Self::More => "Load more of this patch".into(),
             Self::Refresh => "Refresh repository".into(),
-            Self::Quit => "Quit GitaRus".into(),
+            Self::Quit => "Quit GitaRus  ·  q".into(),
         }
     }
 }
@@ -163,7 +183,7 @@ impl App {
             {
                 actions.push(Action::More);
             }
-            actions.extend([Action::Back, Action::Quit]);
+            actions.extend([Action::FindFile, Action::Back, Action::Quit]);
             return actions;
         }
         let status = self.changes.status.as_ref();
@@ -180,6 +200,7 @@ impl App {
                     actions.push(tip);
                 }
                 self.branches.actions(status, &mut actions);
+                actions.push(Action::Reflog);
             }
             View::Changes => self
                 .changes
@@ -192,6 +213,9 @@ impl App {
                     actions.push(Action::CreateTag(Arc::new(commit.clone())));
                 }
                 actions.push(Action::Tags);
+                if self.view == View::History {
+                    actions.push(Action::Reflog);
+                }
                 if self.view == View::History
                     && let Some(commit) = self.history.active().selected()
                     && status.and_then(Status::operation_name).is_none()
@@ -234,7 +258,7 @@ impl App {
         {
             actions.push(Action::More);
         }
-        actions.extend([Action::Refresh, Action::Quit]);
+        actions.extend([Action::FindFile, Action::Refresh, Action::Quit]);
         actions
     }
 
@@ -296,7 +320,7 @@ impl App {
                 Msg::CommitBranches,
             );
         }
-        self.popup = Some(Popup::Actions(actions, 0));
+        self.popup = Some(Popup::Actions(Palette::new(actions), 0));
     }
 
     // HEAD-only history already guarantees reachability. In all-branches history
@@ -332,15 +356,9 @@ impl App {
     }
 
     pub(super) fn resolve_commit_actions(&mut self, result: super::Outcome<Branches>) {
-        let Some(Popup::Actions(actions, _)) = &self.popup else {
+        if !matches!(&self.popup, Some(Popup::Actions(p, _)) if p.pending().is_some()) {
             return;
-        };
-        let Some(slot) = actions
-            .iter()
-            .position(|a| matches!(a, Action::CheckingBranches))
-        else {
-            return;
-        };
+        }
         let resolved = match result {
             Ok(data) => self.commit_actions(&data),
             Err(error) => {
@@ -348,11 +366,9 @@ impl App {
                 Vec::new()
             }
         };
-        if let Some(Popup::Actions(actions, index)) = &mut self.popup {
-            if *index > slot {
-                *index = *index - 1 + resolved.len();
-            }
-            actions.splice(slot..=slot, resolved);
+        if let Some(Popup::Actions(mut palette, index)) = self.popup.take() {
+            let index = palette.resolve(self, index, resolved);
+            self.popup = Some(Popup::Actions(palette, index));
         }
     }
 
@@ -389,6 +405,9 @@ impl App {
             Action::Compare(from, to) => self.compare(from, to),
             Action::FileHistory(file) => self.file_history(file),
             Action::Blame(file, deleted) => self.blame(file, deleted),
+            Action::RestoreFile(file, deleted) => self.review_restore(file, deleted),
+            Action::FindFile => self.find_file(),
+            Action::EditPath(path) => self.changes.pending_editor = Some(path),
             Action::Back => self.back(),
             Action::Copy(value) => self.copy(value),
             Action::Ignore(file) => self.review("Checking .gitignore…", move |repo, job| {
@@ -439,7 +458,16 @@ impl App {
                     self.notice = Some("Review a push destination in Unpushed first.".into());
                 }
             }
+            Action::ForcePush(local) => {
+                self.review("Checking the last fetched tip…", move |repo, job| {
+                    let op = ForcePush::review(&repo, job, local)?;
+                    Ok(Popup::BranchAction(BranchDialog::new(BranchOp::ForcePush(
+                        Box::new(op),
+                    ))))
+                })
+            }
             Action::Pull => self.pull(),
+            Action::Reflog => self.open_reflog(),
             Action::Remotes => self.list_remotes(),
             Action::SetUpstream(branch) => self.pick(super::picker::Purpose::Upstream(branch)),
             Action::Upstream(branch, target) => {
@@ -571,6 +599,9 @@ impl BranchList {
                     actions.push(Action::SetUpstream(local.clone()));
                     if local.tracking.is_some() {
                         actions.push(Action::Upstream(local.clone(), None));
+                    }
+                    if self.data.as_ref().is_some_and(|d| !d.remotes.is_empty()) {
+                        actions.push(Action::ForcePush(local.reference.clone()));
                     }
                 }
                 Some(target) => {

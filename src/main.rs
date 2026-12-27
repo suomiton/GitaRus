@@ -9,6 +9,8 @@ mod commit_action;
 mod console;
 mod editor;
 mod file_history;
+mod finder;
+mod force_push;
 mod git;
 mod ignore;
 mod input;
@@ -18,8 +20,10 @@ mod process;
 mod pull;
 mod rebase;
 mod recovery;
+mod reflog;
 mod remotes;
 mod reset;
+mod restore;
 mod revert;
 mod startup;
 mod stash;
@@ -198,6 +202,8 @@ this folder or clone an existing one.
 Minimum width is 500 pixels, or 60 columns if pixel size is unavailable.
 Tab switches views, F1 opens actions, and v toggles Console output.
 Enter opens a pane or selection and Esc returns.
+Type in the F1 menu to filter its actions and shortcuts. Find tracked file
+searches every tracked path, then offers file history, blame and the editor.
 
 In Changes, x marks a file, x x marks the section, Space stages or unstages,
 and r reviews a revert. Use e to edit, c to commit, p to push, or s to pull.
@@ -214,6 +220,8 @@ changes. Use r to review a discard and Esc to cancel.
 Use F1 on a commit or branch to mark a comparison base, then F1 on the
 second selection to compare. On a file, F1 opens file history or blame.
 Enter on a committed blame line jumps to History. Esc returns to the line.
+On a file in a commit, F1 also restores that version to disk after a review
+of the changes. The index and all other files stay unchanged.
 
 In History, 1 focuses branches, 2 the graph, and 3 commit details. Use b and
 d to toggle the side panels, or g on a branch to go to its tip.
@@ -223,6 +231,12 @@ Reset to an earlier commit with Soft, Mixed or Hard. Hard asks twice.
 If Git pauses, open F1 in Changes to continue, skip or abort.
 F1 also creates a tag on the selected commit and lists all tags. In the list,
 Enter inspects a tag, p pushes it to a remote and d deletes it locally.
+Browse reflog in F1 lists where HEAD has been. Enter inspects a commit and n
+creates a branch there without switching to it.
+
+After rewriting a published branch, use F1 to force push it with a lease.
+Type the remote branch name to confirm. Git refuses the push if the branch
+has moved from the last fetched commit shown in the review.
 
 Use F1 in either branch tree to rename a local branch, set its upstream or
 manage remotes. Credentials in remote URLs stay hidden. F1 also offers Copy

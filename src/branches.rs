@@ -220,6 +220,8 @@ pub enum BranchOp {
     Upstream(Box<crate::upstream::Upstream>),
     Tag(Box<crate::tags::Operation>),
     Push(crate::changes::PushTarget),
+    ForcePush(Box<crate::force_push::ForcePush>),
+    Recover(Box<crate::reflog::Recover>),
     Pull(Box<crate::pull::Pull>),
     Sync(crate::changes::BranchSync),
     Fetch(Option<String>),
@@ -256,12 +258,15 @@ impl BranchOp {
             }
             BranchOp::Remove(branch) if branch.remote.is_some() => Some(String::new()),
             BranchOp::Tag(op) => op.typed_name().map(|_| String::new()),
+            BranchOp::ForcePush(_) => Some(String::new()),
+            BranchOp::Recover(op) => Some(op.name.clone()),
             _ => None,
         }
     }
     pub fn input_label(&self) -> &'static str {
         match self {
             Self::Tag(_) => "Remote tag  ",
+            Self::ForcePush(_) => "Remote branch  ",
             _ => "Branch name  ",
         }
     }
@@ -269,7 +274,12 @@ impl BranchOp {
     pub fn scrolls(&self) -> bool {
         matches!(
             self,
-            Self::Sequence(..) | Self::Remote(_) | Self::Upstream(_) | Self::Tag(_)
+            Self::Sequence(..)
+                | Self::Remote(_)
+                | Self::Upstream(_)
+                | Self::Tag(_)
+                | Self::ForcePush(_)
+                | Self::Recover(_)
         )
     }
     pub fn apply_input(&mut self, value: Option<&str>) -> Result<(), &'static str> {
@@ -293,6 +303,10 @@ impl BranchOp {
             (BranchOp::Tag(op), value) if op.typed_name().as_deref() != value => {
                 return Err("Enter the full remote/tag name shown above.");
             }
+            (BranchOp::ForcePush(op), value) if value != Some(op.typed_name().as_str()) => {
+                return Err("Enter the full remote/branch name shown above.");
+            }
+            (BranchOp::Recover(op), Some(value)) => value.clone_into(&mut op.name),
             _ => {}
         }
         Ok(())
@@ -304,6 +318,8 @@ impl BranchOp {
             Self::Upstream(op) => op.success_message(),
             Self::Tag(op) => op.success_message(),
             Self::Push(target) => format!("Pushed to {}", target.display()),
+            Self::ForcePush(op) => op.success_message(),
+            Self::Recover(op) => op.success_message(),
             Self::Pull(pull) => pull.success_message(),
             Self::Sync(sync) => sync.success_message(),
             Self::Fetch(remote) => format!(
@@ -352,6 +368,7 @@ impl BranchOp {
         matches!(
             self,
             Self::Push(_)
+                | Self::ForcePush(_)
                 | Self::Pull(_)
                 | Self::Sync(_)
                 | Self::Reset(_)
@@ -368,6 +385,8 @@ impl BranchOp {
             Self::Upstream(op) => op.title(),
             Self::Tag(op) => op.title(),
             Self::Push(_) => "Push branch",
+            Self::ForcePush(_) => "Force push with lease",
+            Self::Recover(_) => "Create branch from reflog",
             Self::Pull(_) => "Pull branch",
             Self::Sync(_) => "Sync branch",
             Self::Fetch(_) => "Fetch branches",
@@ -392,6 +411,8 @@ impl BranchOp {
             Self::Upstream(op) => op.description(),
             Self::Tag(op) => op.description(),
             Self::Push(target) => target.description(),
+            Self::ForcePush(op) => op.description(),
+            Self::Recover(op) => op.description(),
             Self::Pull(pull) => pull.description(),
             Self::Sync(sync) => sync.description(),
             Self::Fetch(remote) => format!(
@@ -435,6 +456,8 @@ impl BranchOp {
             Self::Upstream(op) => op.run(repo).map(|()| None),
             Self::Tag(op) => op.run(repo).map(|()| None),
             Self::Push(target) => target.push(repo).map(|()| None),
+            Self::ForcePush(op) => op.run(repo).map(|()| None),
+            Self::Recover(op) => op.run(repo).map(Some),
             Self::Pull(pull) => pull.run(repo).map(|()| None),
             Self::Sync(sync) => sync.run(repo).map(|()| None),
             Self::Fetch(remote) => {
@@ -585,7 +608,7 @@ fn checkout(repo: &Repo, branch: &Branch, local: &OsStr) -> Result<Option<Branch
     Ok(Some((None, local.to_owned())))
 }
 
-fn valid_name(repo: &Repo, name: &OsStr) -> Result<()> {
+pub(crate) fn valid_name(repo: &Repo, name: &OsStr) -> Result<()> {
     ensure!(
         !name.is_empty() && !name.as_encoded_bytes().starts_with(b"-"),
         "Enter a valid local branch name"

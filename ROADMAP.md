@@ -238,13 +238,18 @@ The coordinator repeats these checks on the combined branch, exercises the relea
 
 **Release check for 0.6.0.** Clone a local fork, add its upstream, change tracking, pull from upstream and push a single tag to origin. Verify remote refs, local tracking and the separate branch push destination.
 
-## Unscheduled follow-ups
+## 0.7.0 · Usability and recovery
 
-Two items from the gap analysis were outside the four proposed releases. They can be assigned separately after their dependencies land.
+| Task | Acceptance check |
+| --- | --- |
+| 7A Searchable actions | Type to filter F1, keep shortcuts visible and include actions discovered after the menu opened. Enter on an empty list leaves the repository untouched. |
+| 7B File finder | Fuzzy-find an unchanged tracked file, open its history, inspect blame and open the correct path in the editor. |
+| 7C Restore a historical file | Preview the historical revision, destination and diff. Restore only that working file, preserving the index and unrelated edits. Refuse a stale overwrite. |
+| 7D Reflog recovery | Find a commit lost after a reset and create a local branch at its exact ID without switching branches or disturbing staged or unstaged edits. |
+| 7E Force push with lease | Review the destination and exact expected remote tip. Push only the selected branch with an explicit lease. Verify that a competing update blocks it, with no automatic retry or fallback to force. |
 
-| Follow-up | Depends on | Acceptance check |
-| --- | --- | --- |
-| Restore a historical file | 5C | Preview the historical path, source revision and destination. After confirmation restore only that working file, preserving the index and unrelated edits. Refuse a stale overwrite. |
-| Force push with lease | 6B | Review the destination and exact expected remote tip. Push only the selected branch with an explicit lease. Verify that a competing update blocks it, with no automatic retry or fallback to force. |
+**Release check for 0.7.0.** Use the [usability and recovery scenario](SPEC.md#implementation-and-delivery) with a disposable local remote. Run the five corresponding test modules in `src/tests/` as part of the full suite.
 
-Keep interactive rebase, inline conflict resolution, reflog recovery, worktree management, submodules and bisect in the backlog for separate planning.
+## Backlog
+
+Keep interactive rebase, inline conflict resolution, worktree management, submodules and bisect in the backlog for separate planning.

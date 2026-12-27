@@ -6,9 +6,9 @@ use std::ffi::OsString;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushTarget {
     local: OsString,
-    remote: String,
-    destination: OsString,
-    urls: Vec<String>,
+    pub(crate) remote: String,
+    pub(crate) destination: OsString,
+    pub(crate) urls: Vec<String>,
     set_upstream: bool,
 }
 
@@ -370,13 +370,20 @@ impl Repo {
     // Use Git's push and upstream atoms, including any configured push refspec.
     // Read only local refs here. The push itself performs the server-side check.
     pub fn outgoing(&self, job: &Job, limit: usize) -> Result<Outgoing> {
-        let mut outgoing = Outgoing::default();
         let head = job.bytes_with_codes(self.cmd(&["symbolic-ref", "-q", "HEAD"]), &[0, 1])?;
         let head = crate::git::trim_lf(&head);
         if head.is_empty() {
-            outgoing.note = Some("Detached HEAD".into());
-            return Ok(outgoing);
+            return Ok(Outgoing {
+                note: Some("Detached HEAD".into()),
+                ..Default::default()
+            });
         }
+        self.branch_outgoing(job, head, limit)
+    }
+
+    /// Read the push destination of a full local branch ref.
+    pub fn branch_outgoing(&self, job: &Job, head: &[u8], limit: usize) -> Result<Outgoing> {
+        let mut outgoing = Outgoing::default();
         let local = path(head).into_os_string();
         let mut cmd = self.cmd(&["for-each-ref", "--count=1",
             "--format=%(refname)%00%(push)%00%(push:remotename)%00%(push:remoteref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)"]);
@@ -421,18 +428,17 @@ impl Repo {
                 dest.starts_with(b"refs/heads/"),
                 "Push destination is outside refs/heads"
             );
-            let destination = path(dest).into_os_string();
-            if limit > 0 {
-                exclude =
-                    self.last_push_tip(job, push_ref, remote, &dest[b"refs/heads/".len()..])?;
-            }
-            outgoing.target = Some(PushTarget {
+            let target = PushTarget {
                 local: local.clone(),
                 remote: remote.to_owned(),
-                destination,
+                destination: path(dest).into_os_string(),
                 urls: crate::remotes::push_urls(self, job, remote)?,
                 set_upstream: upstream_remote.is_empty(),
-            });
+            };
+            if limit > 0 {
+                exclude = self.last_push_tip(job, &target)?;
+            }
+            outgoing.target = Some(target);
         } else {
             outgoing.note = Some(
                 if remotes.is_empty() {
@@ -452,36 +458,29 @@ impl Repo {
         Ok(outgoing)
     }
 
-    fn last_push_tip(
-        &self,
-        job: &Job,
-        reference: &[u8],
-        remote: &str,
-        branch: &[u8],
-    ) -> Result<Option<String>> {
-        if reference.is_empty() {
-            let mut query = self.cmd(&["config", "--null", "--get-all"]);
-            query.arg(format!("remote.{remote}.fetch"));
-            let specs = job.bytes_with_codes(query, &[0, 1])?;
-            let source = [b"refs/heads/".as_slice(), branch].concat();
-            for spec in specs.split(|b| *b == 0) {
-                let Some(colon) = spec.iter().position(|b| *b == b':') else {
-                    continue;
-                };
-                let from = spec[..colon].strip_prefix(b"+").unwrap_or(&spec[..colon]);
-                let to = &spec[colon + 1..];
-                if let Some(mapped) = crate::branches::map_ref(from, to, &source)
-                    && let Some(tip) = self.ref_tip(job, &mapped)?
-                {
-                    return Ok(Some(tip));
-                }
+    // With push.default=upstream, %(push) can name the pull remote even
+    // when the push goes to a fork. Map the exact destination on that fork.
+    pub(crate) fn last_push_tip(&self, job: &Job, target: &PushTarget) -> Result<Option<String>> {
+        let mut query = self.cmd(&["config", "--null", "--get-all"]);
+        query.arg(format!("remote.{}.fetch", target.remote));
+        let specs = job.bytes_with_codes(query, &[0, 1])?;
+        let source = target.destination.as_encoded_bytes();
+        for spec in specs.split(|b| *b == 0) {
+            let Some(colon) = spec.iter().position(|b| *b == b':') else {
+                continue;
+            };
+            let from = spec[..colon].strip_prefix(b"+").unwrap_or(&spec[..colon]);
+            let to = &spec[colon + 1..];
+            if let Some(mapped) = crate::branches::map_ref(from, to, source)
+                && let Some(tip) = self.ref_tip(job, &mapped)?
+            {
+                return Ok(Some(tip));
             }
-            return Ok(None);
         }
-        self.ref_tip(job, reference)
+        Ok(None)
     }
 
-    fn ref_tip(&self, job: &Job, reference: &[u8]) -> Result<Option<String>> {
+    pub(crate) fn ref_tip(&self, job: &Job, reference: &[u8]) -> Result<Option<String>> {
         let mut verify = self.cmd(&["rev-parse", "--verify", "--quiet"]);
         verify.arg(path(reference));
         let oid = String::from_utf8(job.bytes_with_codes(verify, &[0, 1])?)?;

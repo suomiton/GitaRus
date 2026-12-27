@@ -34,6 +34,12 @@ GitaRus needs a terminal at least **500 pixels wide**. If your terminal doesn’
 
 The header shows your checked-out branch and its tracking remote on every tab. A branch without a configured remote shows **Remote none**. During a rebase, the header identifies the branch being rebased. A detached HEAD outside a rebase shows its commit ID.
 
+## Find an action or file
+
+Press `F1` to see the actions for the current selection. Type a few words to narrow the list. For example, type `find file` to find **Find tracked file**. The list shows shortcuts alongside the actions. Use ↑ and ↓ to select a match, `Enter` to open it and `Esc` to cancel.
+
+**Find tracked file** includes files with no pending changes. Type letters from the path in order, even if they’re separated. For example, `scfg` matches `src/config.rs`. Press `Enter` or `F1` on a file to choose **Show file history**, **Blame file** or **Open file in editor**. Press `Esc` to return to the list and again to close it.
+
 ## Review a change
 
 **Changes** opens with staged and unstaged files listed separately. Select either entry for a partially staged file to see the corresponding patch. Press `Enter` on an untracked folder to list its files. Select an untracked text file to preview it as additions. Conflicted files have their own section with Git’s two-letter status codes. When Git’s diff check finds conflict markers or whitespace errors in a resolution, GitaRus asks before staging it.
@@ -71,6 +77,14 @@ If a hook stages corrections and the commit fails, GitaRus keeps your message an
 
 **Unpushed** sits above the file list and shows commit subjects alongside their short hashes. It compares your branch with the local record of its push destination. Open **F1 → View unpushed commits** to scroll the full list. Once the destination has loaded, press `p` to review the local branch and destination. Press `Enter` to push or `Esc` to cancel. A first push sets upstream tracking when the branch has none.
 
+### Publish rewritten history
+
+After amending or rebasing a published branch, choose **F1 → Force push … with lease** in Changes. You can also select a local branch in Branches. Check the destination, the last fetched commit, the replacement commit and the commits the remote branch will lose. Type the full destination, such as `origin/topic`, to confirm. If there’s no fetched tip, fetch first. If the branch can advance normally, use Push.
+
+Git rejects the push if someone else updated the remote branch since the reviewed commit. Fetch and inspect their changes before deciding how to proceed. If the remote has several push URLs, check each one after a failure, since some may have changed.
+
+### Pull changes
+
 Press `s` in Changes to review a pull. The configured upstream is preselected. Choose how to integrate it with ↑ and ↓, then press `Enter`.
 
 - **Rebase** replays your local commits onto the source. The replayed commits get new IDs.
@@ -106,6 +120,14 @@ Choose **F1 → Show file history** on a tracked file in Changes or a file in Hi
 Choose **F1 → Blame file** to see line numbers, author names, dates, commit IDs and text. Changes uses the working copy, including unstaged edits. History uses the selected revision. For a historical deletion, **Blame before deletion** shows the version on the earlier side of the comparison. In a narrow terminal, the author and commit details appear above the selected line.
 
 Move with ↑, ↓, Page Up and Page Down. Press `Enter` on a committed line to locate its commit in History. Uncommitted lines have no jump. Press `Esc` to return to the same line, then again to return to the file. You can also use `Esc` to cancel a read.
+
+### Restore an earlier version of one file
+
+Open a commit in **History**, select a file and choose **F1 → Restore this version**. For a deletion, use **Restore version before deletion**. Review the source commit, destination and diff against the file on disk. Press `Enter` to replace the working copy or `Esc` to cancel. Check the preview carefully, since restoring overwrites unstaged edits to that file. Staged content and other files stay intact. If the file changes while you review it, open a fresh preview.
+
+### Recover a lost commit
+
+If a reset or rebase removed a commit from the graph, choose **F1 → Browse reflog** in History or Branches. This shows past positions of HEAD in the current working tree. Select an entry and press `Enter` to inspect it. Press `n`, type a new branch name and confirm to keep that commit. Your current branch, staged changes and working files stay in place. The reflog is local and older entries can expire.
 
 ## Work with individual commits
 
@@ -217,7 +239,7 @@ Use ↑ and ↓ to move between visible rows. Press → to expand a folder or �
 | Enter | Open checkout on a branch, inspect the selected commit or file, or activate a menu action |
 | Esc | Return from the preview to the list, close a popup, or go back one level |
 | Tab / Shift + Tab | Cycle through Changes, History, and Branches |
-| F1 | Open or close the Actions popup |
+| F1 | Open or close Actions. Type to filter the list |
 | v | Show or hide Console output |
 | e in Changes | Open the highlighted working-tree file in your editor |
 | Space / x / x x in Changes | Stage or unstage files / mark one file / mark the whole section |

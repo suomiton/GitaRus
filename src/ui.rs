@@ -13,8 +13,10 @@ use ratatui::widgets::{
 use std::borrow::Cow;
 
 mod blame;
+mod finder;
 mod form;
 mod panel;
+mod recover;
 mod remotes;
 mod selection;
 mod startup;
@@ -155,8 +157,7 @@ pub fn draw(f: &mut Frame, app: &App) -> usize {
     } else {
         0
     };
-    header_bar(f, header, app);
-    tabs(f, bar, app.view);
+    header_bar(f, header, bar, app);
     view_body(f, body, app);
     draw_footer(f, footer, app);
     // On a short terminal let dialogs borrow space from the tabs and
@@ -206,9 +207,10 @@ fn checkout_line(app: &App, width: u16, wide: bool) -> Line<'_> {
     Line::from(vec![branch_label, branch, divider, remote_label, remote])
 }
 
-fn header_bar(f: &mut Frame, area: Rect, app: &App) {
+fn header_bar(f: &mut Frame, area: Rect, bar: Rect, app: &App) {
     let wide = area.width >= 70;
-    let header = area.inner(Margin::new(if wide { 2 } else { 1 }, 0));
+    let margin = Margin::new(if wide { 2 } else { 1 }, 0);
+    let mut header = area.inner(margin);
     let logo = wordmark(header.height);
     let logo_width = logo.width() as u16;
 
@@ -219,12 +221,42 @@ fn header_bar(f: &mut Frame, area: Rect, app: &App) {
         header.width
     };
     let checkout = checkout_line(app, available, wide);
+    let root = &app.repo.root;
+    let name = label(
+        &root
+            .file_name()
+            .unwrap_or(root.as_os_str())
+            .to_string_lossy(),
+    );
+    let tabs = tab_line(bar.width, app.view);
+    let version = Line::from(concat!("v", env!("CARGO_PKG_VERSION")))
+        .fg(DIM)
+        .right_aligned();
+    let reserved = version.width() + 2;
+    // On a single row prefer the tab bar over shortening the checkout or repo.
+    let needed = logo.width() + 4 + Span::raw(&name).width() + checkout.width() + reserved;
+    if header.height > 1 || usize::from(header.width) >= needed {
+        f.render_widget(version, header);
+        if header.height == 1 {
+            header.width -= reserved as u16;
+        }
+    } else if usize::from(bar.width) >= tabs.width() + reserved + usize::from(margin.horizontal) {
+        f.render_widget(version, bar.inner(margin));
+    }
+    f.render_widget(tabs, bar);
     let [identity, status] = Layout::horizontal([
         Constraint::Fill(1),
         Constraint::Length(checkout.width() as u16),
     ])
     .areas(header);
-    let middle = |rect: Rect| rect.inner(Margin::new(0, u16::from(rect.height == 3)));
+    let middle = |rect: Rect| {
+        Rect::new(
+            rect.x,
+            rect.y + rect.height / 2,
+            rect.width,
+            rect.height.min(1),
+        )
+    };
     f.render_widget(checkout, middle(status));
     if identity.width >= logo_width + 2 {
         let [mark, repo] =
@@ -232,13 +264,6 @@ fn header_bar(f: &mut Frame, area: Rect, app: &App) {
                 .areas(identity);
         f.render_widget(logo, mark);
         let repo = middle(repo.inner(Margin::new(2, 0)));
-        let root = &app.repo.root;
-        let name = label(
-            &root
-                .file_name()
-                .unwrap_or(root.as_os_str())
-                .to_string_lossy(),
-        );
         f.render_widget(
             Span::raw(ellipsize(&name, usize::from(repo.width))).bold(),
             repo,
@@ -246,8 +271,8 @@ fn header_bar(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn tabs(f: &mut Frame, area: Rect, view: View) {
-    let pad = if area.width >= 40 { "  " } else { " " };
+fn tab_line(width: u16, view: View) -> Line<'static> {
+    let pad = if width >= 50 { "  " } else { " " };
     let mut tabs = Line::default();
     for (i, title) in ["Changes", "History", "Branches"].into_iter().enumerate() {
         tabs.push_span(pad);
@@ -258,7 +283,7 @@ fn tabs(f: &mut Frame, area: Rect, view: View) {
             text(title, DIM)
         });
     }
-    f.render_widget(tabs, area);
+    tabs
 }
 
 fn view_body(f: &mut Frame, body: Rect, app: &App) {
@@ -400,7 +425,12 @@ fn draw_footer(f: &mut Frame, footer: Rect, app: &App) {
         Some(Popup::Commit(_)) => " Enter commit   F3 newline   Esc cancel".to_owned(),
         Some(Popup::ChangeError(_)) => " Enter / Esc close".to_owned(),
         Some(Popup::Outgoing(_)) => " ↑↓ scroll   PgUp/PgDn page   Esc close".to_owned(),
-        Some(Popup::Actions(..)) => " ↑↓ select   Enter apply   F1 / Esc close".to_owned(),
+        Some(Popup::Actions(..)) => {
+            " Type to filter   ↑↓ select   Enter apply   F1 / Esc close".to_owned()
+        }
+        Some(Popup::Finder(s)) => finder::hint(s).into(),
+        Some(Popup::Reflog(s)) => recover::reflog_hint(s).into(),
+        Some(Popup::Restore(s)) => recover::restore_hint(s).into(),
         Some(Popup::Search(_)) => " Tab next field   Enter search   Esc close".to_owned(),
         Some(Popup::BranchFilter { .. }) => " Type to filter   Enter apply   Esc cancel".to_owned(),
         Some(Popup::ConfirmHardReset(_)) => " Enter HARD reset   Esc cancel".into(),
@@ -533,20 +563,10 @@ fn draw_popup(f: &mut Frame, body: Rect, app: &App) {
             note(f, inner, title, TEAL);
         }
         Some(Popup::Revert(review, index)) => revert_dialog(f, body, review, *index),
-        Some(Popup::Actions(actions, i)) => {
-            let title = if app.focused_view() == View::Branches {
-                app.branches.branch().map_or_else(
-                    || "Branch actions".into(),
-                    |b| format!("Actions · {}", b.display()),
-                )
-            } else {
-                "Actions".into()
-            };
-            let inner = panel::dialog(f, body, 54, actions.len() as u16, &title);
-            draw_rows(f, inner, actions.len(), *i, true, |n| {
-                Line::from(actions[n].title(app))
-            });
-        }
+        Some(Popup::Actions(palette, i)) => finder::palette(f, body, app, palette, *i),
+        Some(Popup::Finder(s)) => finder::draw(f, body, app, s),
+        Some(Popup::Reflog(s)) => recover::reflog(f, body, s),
+        Some(Popup::Restore(s)) => recover::restore(f, body, s),
         Some(Popup::StageWarning(_, warning)) => {
             let inner = panel::dialog(f, body, 78, 8, "Review conflicted files");
             note(f, inner, warning, GOLD);

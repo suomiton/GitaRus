@@ -105,8 +105,17 @@ fn header_scales_the_wordmark_and_keeps_the_active_tab_distinct() {
         let frame = render(&app, width, height);
         let [header, tabs, body, ..] = ui::regions(frame.area, &app);
         let rows: Vec<_> = frame.content.chunks(width as usize).collect();
-        assert!(row_text(rows[0]).contains(logo));
-        let status = row_text(rows[(header.height - 1) as usize / 2]);
+        let top = row_text(rows[0]);
+        assert!(top.contains(logo));
+        let version_row = if width == 48 { tabs.y } else { header.y };
+        let version = row_text(rows[version_row as usize]);
+        assert!(
+            version
+                .trim_end()
+                .ends_with(concat!("v", env!("CARGO_PKG_VERSION"))),
+            "{version}"
+        );
+        let status = row_text(rows[usize::from(header.height / 2)]);
         assert!(status.contains("Branch main") && status.contains("Remote none"));
         let bar = rows[tabs.y as usize];
         let active = row_text(bar).find("History").unwrap();
@@ -114,6 +123,60 @@ fn header_scales_the_wordmark_and_keeps_the_active_tab_distinct() {
         if height >= 24 {
             assert!(header.bottom() < tabs.y && tabs.bottom() < body.y);
         }
+    }
+}
+
+#[test]
+fn header_keeps_the_version_clear_of_long_branch_and_remote_names() {
+    let f = Fixture::new();
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.changes.status.is_some());
+    let status = app.changes.status.as_mut().unwrap();
+    status.branch = "feature/".repeat(12);
+    status.remote = Some("upstream".repeat(12));
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    for (width, height) in [(60, 16), (80, 24), (120, 32)] {
+        let frame = render(&app, width, height);
+        let [header, tabs, ..] = ui::regions(frame.area, &app);
+        let rows: Vec<_> = frame.content.chunks(width as usize).map(row_text).collect();
+        let checkout = &rows[usize::from(header.height / 2)];
+        assert!(
+            checkout.contains("Branch feat") && checkout.contains("Remote upst"),
+            "{checkout}"
+        );
+        let version_row = if header.height == 1 { tabs.y } else { header.y };
+        assert!(rows[usize::from(version_row)].trim_end().ends_with(version));
+    }
+}
+
+#[test]
+fn header_preserves_checkout_and_repository_when_the_version_needs_another_row() {
+    let f = Fixture::new();
+    let (mut app, rx) = f.app();
+    until(&mut app, &rx, |a| a.changes.status.is_some());
+    app.repo.root = "demo".into();
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    for (width, height, branch, version_row) in [
+        (80, 24, "feature/login", 0),
+        (70, 16, "develop", 0),
+        (60, 16, "feature/new-login", 1),
+        (60, 16, "main", 0),
+    ] {
+        let status = app.changes.status.as_mut().unwrap();
+        status.branch = branch.into();
+        status.remote = Some("origin".into());
+        let screen = display(&app, width, height);
+        let rows: Vec<_> = screen.lines().collect();
+        let checkout = rows[usize::from(height == 24)];
+        assert!(
+            checkout.contains(&format!("Branch {branch}")) && checkout.contains("Remote origin"),
+            "{screen}"
+        );
+        assert!(checkout.contains("demo"), "{screen}");
+        if height == 16 {
+            assert!(checkout.contains("GitaRus"), "{screen}");
+        }
+        assert!(rows[version_row].trim_end().ends_with(version), "{screen}");
     }
 }
 
@@ -557,7 +620,7 @@ fn branch_tab_create_checkout_delete_and_header() {
     assert!(app.view == View::Branches);
     let rendered = screen(&app, 120);
     assert!(rendered.contains("Local branches  1") && rendered.contains("* main"));
-    assert!(rendered.lines().next().unwrap().contains("Remote none"));
+    assert!(rendered.lines().nth(1).unwrap().contains("Remote none"));
     key(&mut app, Char('n'));
     type_in(&mut app, "topic/ui");
     apply_branch(&mut app);
@@ -786,7 +849,7 @@ fn branches_grouped_by_remote_checkout_tracking_and_leased_delete() {
     key(&mut app, Tab);
     let rendered = screen(&app, 120);
     assert!(
-        app.view == View::History && rendered.lines().next().unwrap().contains("Remote upstream")
+        app.view == View::History && rendered.lines().nth(1).unwrap().contains("Remote upstream")
     );
 
     let repo = &app.repo;
@@ -1124,7 +1187,12 @@ fn error(app: &App) -> String {
 }
 mod clone;
 mod collaboration;
+mod finder;
+mod lease;
+mod palette;
 mod pull;
+mod reflog;
 mod remotes;
+mod restore;
 mod tags;
 mod upstream;

@@ -784,7 +784,7 @@ pub enum Source {
     Commit(Comparison),
 }
 
-fn read_patch(
+pub(crate) fn read_patch(
     job: &Job,
     cmd: GitCommand,
     codes: &[i32],

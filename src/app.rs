@@ -1,12 +1,16 @@
 mod actions;
 pub mod blame;
 mod dialogs;
+pub mod finder;
 pub mod form;
 mod history;
 mod investigate;
 mod navigation;
+pub mod palette;
 pub mod picker;
+pub mod reflog;
 pub mod remotes;
+mod restore;
 mod search;
 mod selection;
 pub mod stashes;
@@ -140,13 +144,22 @@ pub enum Popup {
     StashReview(Box<crate::stash::Operation>, usize),
     Revert(crate::revert::Revert, usize),
     StageWarning(Vec<File>, String),
-    DiscardDraft { draft: Draft, quit: bool },
+    DiscardDraft {
+        draft: Draft,
+        quit: bool,
+    },
     Commit(Draft),
     ChangeError(String),
     Outgoing(usize),
-    Actions(Vec<Action>, usize),
+    /// The index counts the actions that match the filter.
+    Actions(palette::Palette, usize),
+    Finder(Box<finder::Finder>),
+    Reflog(Box<reflog::Reflog>),
+    Restore(Box<crate::restore::Restore>),
     Search(Form),
-    BranchFilter { previous: String },
+    BranchFilter {
+        previous: String,
+    },
     BranchAction(BranchDialog),
     ConfirmHardReset(BranchDialog),
 }
@@ -669,7 +682,13 @@ impl App {
     }
     pub fn paste(&mut self, value: &str) {
         self.solo_shift = None;
+        let line = || -> String { value.chars().filter(|c| !c.is_control()).collect() };
         match &mut self.popup {
+            Some(Popup::Actions(palette, index)) => {
+                palette.filter.insert(&line());
+                *index = 0;
+            }
+            Some(Popup::Finder(finder)) => finder.paste(&line()),
             Some(Popup::Commit(draft)) => {
                 let value: String = value
                     .replace("\r\n", "\n")
@@ -681,12 +700,7 @@ impl App {
             }
             Some(Popup::StashReview(op, _)) => {
                 if let crate::stash::Operation::Save { message, .. } = op.as_mut() {
-                    message.insert(
-                        &value
-                            .chars()
-                            .filter(|c| !c.is_control())
-                            .collect::<String>(),
-                    );
+                    message.insert(&line());
                 }
             }
             Some(Popup::Form(form)) => form.paste(value),

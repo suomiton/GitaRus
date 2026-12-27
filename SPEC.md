@@ -49,7 +49,9 @@ Use the same padding for every pane, dialog and console panel. Reserve one cell 
 | c / p in Changes | Open the commit dialog / push the current branch to its displayed destination. |
 | n in Branches | Create and check out a local branch from the selected starting point. |
 
-Moving the highlight updates the preview. Repository actions have context-specific shortcuts and appear in F1. The footer shows controls for the focused pane.
+Moving the highlight updates the preview. Repository actions have context-specific shortcuts and appear in F1. Type to filter the actions without triggering their shortcuts. Keep shortcuts visible alongside matches. Enter runs the highlighted match and does nothing for an empty list. Apply the filter to branch actions that arrive while the palette is open. Closing the palette clears the query. The footer shows controls for the focused pane.
+
+The file finder searches tracked paths, including files with no pending edits. Match characters in order across the repository-relative path. Offer file history, working-copy blame and the configured editor for the selected path. Keep the underlying path independent of its display label and preserve the original selection on cancel.
 
 ## Changes and commits
 
@@ -101,6 +103,12 @@ Read machine-readable blame incrementally for the working copy in Changes or the
 
 Page long results, cancel abandoned reads and ignore stale responses. Preserve the original view, graph scope, search, cursor and preview on return. Leave HEAD, index and working files unchanged.
 
+### File and branch recovery
+
+Offer to restore one file from History. Show the source commit, destination path and a diff of the proposed change against the working copy. Require confirmation before replacing any local edits. Check the destination again before writing and reject stale contents, newly created obstructions and paths through symlinks. Leave the index, checkout and unrelated files unchanged.
+
+Browse the local HEAD reflog to find commits that no longer appear in the graph. Use the full object ID of the selected entry for recovery, since reflog positions can change. Preview the commit and new branch name. Create the branch without switching to it, replacing an existing branch or publishing it.
+
 ### Individual commits
 
 Offer these actions through F1 on the History graph, details and search results. Capture the selected commit ID and subject independently of branch lookup. Recheck the object, checkout and operation state before writing.
@@ -139,6 +147,7 @@ Keep the checked-out branch and its configured tracking remote in the header acr
 | Rebase | Label the same selection **Rebase feature/login onto upstream/main**. Preview the commits expected to replay and identify that replayed commits get new IDs. |
 | Pull | Preselect the configured upstream and pull strategy when available, and otherwise rebase. Show the source and offer merge, rebase, or fast-forward only. A one-time source choice leaves tracking configuration intact. Recheck the checkout, tip, upstream and remote address on confirmation. |
 | Push | Show local branch, destination remote, and destination branch. Honor the configured push destination, including when it differs from the pull source. A rejection stays visible with Git’s explanation. |
+| Force push with lease | Keep this action separate from Push and Sync. Show the local commit, destination and expected remote commit. Recheck the local source and destination before pushing. Use an explicit lease on that one remote branch. Stop on rejection without retrying or falling back to an unconditional force push. |
 | Sync branch | On the checked-out branch, confirm the pull source and push destination. Pull with rebase, then push after a successful pull. With no upstream, publish to the reviewed destination and set tracking. |
 
 If a branch has no upstream, open the source picker for pull. Offer **Set as upstream** as a separate action. Picking a branch or remote only returns the selection and never changes configuration. A fork workflow must support fetching and rebasing onto `upstream/main`, then pushing the feature branch to `origin`.
@@ -166,5 +175,6 @@ Keep Git I/O off the input and rendering loop. Page the graph, request patches o
 | 3. Remotes and recovery | Use two local bare remotes as origin and upstream. Fetch, pull with rebase, trigger a conflict, close and reopen GitaRus, resolve and continue, then push to the chosen remote. Exercise merge and rebase abort paths and a rejected push. |
 | 4. Precise staging and investigation | Stage one line, commit it, compare against the original branch, follow a rename and use blame to locate the new commit. Confirm the remaining edits are unstaged. |
 | 5. Forks and releases | Clone a local fork, add its upstream, change tracking, pull from upstream and push a single tag to origin. Verify the remote refs, local tracking and separate branch push destination. |
+| 6. Usability and recovery | Filter F1 to find a clean tracked file, open its history and restore an earlier version without staging it. Recover a lost commit to a new branch from the reflog. In a disposable fork, verify that a leased push preserves a competing update even after a background fetch. |
 
 An interactive rebase todo editor remains a later extension.
